@@ -15,12 +15,12 @@ use gpui_kit::component::{
     tree::{TreeEvent, TreeItem, TreeState, tree},
     v_flex,
 };
-use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 use state::{Generation, Node, Tree, needs_prompt};
 use std::path::PathBuf;
 
-actions!(slate, [Quit, OpenFolder]);
+actions!(slate, [Quit, OpenFolder, ToggleTheme]);
 
 const FONT: &str = "OpenMono Nerd";
 
@@ -452,13 +452,30 @@ impl Workspace {
                             .child(root_name.to_uppercase()),
                     )
                     .child(
-                        Button::new("open-folder")
-                            .icon(IconName::FolderOpen)
-                            .tooltip("Open Folder… (⌘O)")
-                            .xsmall()
-                            .ghost()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_folder(window, cx)),
+                        h_flex()
+                            .child(
+                                Button::new("toggle-theme")
+                                    .label(if cx.theme().mode.is_dark() {
+                                        "\u{f0599}"
+                                    } else {
+                                        "\u{f0594}"
+                                    })
+                                    .tooltip("Toggle Light/Dark (⌘⇧L)")
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(ToggleTheme), cx)
+                                    }),
+                            )
+                            .child(
+                                Button::new("open-folder")
+                                    .icon(IconName::FolderOpen)
+                                    .tooltip("Open Folder… (⌘O)")
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_folder(window, cx)
+                                    })),
                             ),
                     ),
             )
@@ -523,7 +540,11 @@ impl Workspace {
                 )
             });
         let status = StatusBar::new()
-            .left(if self.dirty { "● modified (in memory)" } else { "unchanged" })
+            .left(if self.dirty {
+                "● modified (in memory)"
+            } else {
+                "unchanged"
+            })
             .right("read-only on disk")
             .right(
                 current
@@ -556,6 +577,14 @@ impl Render for Workspace {
         col = col.on_action(
             cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder(window, cx)),
         );
+        col = col.on_action(|_: &ToggleTheme, _, cx| {
+            let mode = if cx.theme().mode.is_dark() {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
+            apply_theme(mode, cx);
+        });
         col = col.on_action(cx.listener(|this, _: &Quit, window, cx| {
             this.guard(window, cx, Box::new(|_, _, cx| cx.quit()));
         }));
@@ -583,6 +612,60 @@ impl Render for Workspace {
     }
 }
 
+/// Switch mode, then re-apply fonts and Slate's palette over the base theme.
+fn apply_theme(mode: ThemeMode, cx: &mut App) {
+    Theme::change(mode, None, cx);
+    Theme::update(cx, |t| {
+        t.font_family = FONT.into();
+        t.mono_font_family = FONT.into();
+        t.font_size = px(14.);
+        t.mono_font_size = px(13.);
+        t.radius = px(6.);
+        let c = &mut t.colors;
+        // [background, foreground, muted, sidebar, border, accent, accent_hover, hover]
+        let [bg, fg, muted, side, border, accent, accent_hover, hover] = if mode.is_dark() {
+            [
+                0x1a1b26ff, 0xc0caf5ff, 0x737aa2ff, 0x16161eff, 0x24263aff, 0x7aa2f7ff, 0x89b0ffff,
+                0xffffff0a,
+            ]
+        } else {
+            [
+                0xf7f7fbff, 0x343b58ff, 0x8a8fa8ff, 0xebedf3ff, 0xdcdfe8ff, 0x2e5cd6ff, 0x3d6be0ff,
+                0x0000000a,
+            ]
+        };
+        c.background = rgba(bg).into();
+        c.foreground = rgba(fg).into();
+        c.muted_foreground = rgba(muted).into();
+        c.sidebar = rgba(side).into();
+        c.status_bar = rgba(side).into();
+        c.border = rgba(border).into();
+        c.status_bar_border = rgba(border).into();
+        c.primary = rgba(accent).into();
+        c.caret = rgba(accent).into();
+        c.primary_hover = rgba(accent_hover).into();
+        c.primary_foreground = rgba(if mode.is_dark() { side } else { 0xffffffff }).into();
+        c.selection = rgba(accent & 0xffffff00 | 0x44).into();
+        c.list_active = rgba(accent & 0xffffff00 | 0x26).into();
+        c.scrollbar_thumb = rgba(accent & 0xffffff00 | 0x33).into();
+        c.list_hover = rgba(hover).into();
+        c.list_active_border = rgba(0).into();
+        c.scrollbar = rgba(0).into();
+        c.warning = rgba(if mode.is_dark() {
+            0xe0af68ff
+        } else {
+            0xb87a1cff
+        })
+        .into();
+        c.danger = rgba(if mode.is_dark() {
+            0xb5384cff
+        } else {
+            0xc6384fff
+        })
+        .into();
+    });
+}
+
 fn main() {
     let root_arg = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_kit::application().with_assets(Assets).run(move |cx| {
@@ -590,47 +673,31 @@ fn main() {
         // Bundled so the app looks the same without the font installed.
         cx.text_system()
             .add_fonts(vec![
-                include_bytes!("../assets/fonts/OpenMonoNerd-Regular.ttf").as_slice().into(),
-                include_bytes!("../assets/fonts/OpenMonoNerd-Medium.ttf").as_slice().into(),
-                include_bytes!("../assets/fonts/OpenMonoNerd-SemiBold.ttf").as_slice().into(),
+                include_bytes!("../assets/fonts/OpenMonoNerd-Regular.ttf")
+                    .as_slice()
+                    .into(),
+                include_bytes!("../assets/fonts/OpenMonoNerd-Medium.ttf")
+                    .as_slice()
+                    .into(),
+                include_bytes!("../assets/fonts/OpenMonoNerd-SemiBold.ttf")
+                    .as_slice()
+                    .into(),
             ])
             .expect("bundled fonts load");
         cx.set_quit_mode(QuitMode::LastWindowClosed);
-        Theme::change(ThemeMode::Dark, None, cx);
-        Theme::update(cx, |t| {
-            t.font_family = FONT.into();
-            t.mono_font_family = FONT.into();
-            t.font_size = px(14.);
-            t.mono_font_size = px(13.);
-            t.radius = px(6.);
-            // Muted indigo-slate palette.
-            let c = &mut t.colors;
-            c.background = rgb(0x1a1b26).into();
-            c.foreground = rgb(0xc0caf5).into();
-            c.muted_foreground = rgb(0x737aa2).into();
-            c.sidebar = rgb(0x16161e).into();
-            c.border = rgb(0x24263a).into();
-            c.selection = rgba(0x7aa2f744).into();
-            c.caret = rgb(0x7aa2f7).into();
-            c.list_hover = rgba(0xffffff0a).into();
-            c.list_active = rgba(0x7aa2f726).into();
-            c.list_active_border = rgba(0x00000000).into();
-            c.status_bar = rgb(0x16161e).into();
-            c.status_bar_border = rgb(0x24263a).into();
-            c.primary = rgb(0x7aa2f7).into();
-            c.primary_hover = rgb(0x89b0ff).into();
-            c.primary_foreground = rgb(0x16161e).into();
-            c.warning = rgb(0xe0af68).into();
-            c.danger = rgb(0xb5384c).into();
-            c.scrollbar = rgba(0x00000000).into();
-            c.scrollbar_thumb = rgba(0x7aa2f733).into();
-        });
+        let system = match cx.window_appearance() {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
+            _ => ThemeMode::Light,
+        };
+        apply_theme(system, cx);
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-o", OpenFolder, None),
+            KeyBinding::new("cmd-shift-l", ToggleTheme, None),
         ]);
         cx.set_menus([Menu::new("Slate").items([
             MenuItem::action("Open Folder…", OpenFolder),
+            MenuItem::action("Toggle Light/Dark", ToggleTheme),
             MenuItem::separator(),
             MenuItem::action("Quit Slate", Quit),
         ])]);
