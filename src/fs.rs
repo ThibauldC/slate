@@ -1,4 +1,4 @@
-//! Read-only filesystem helpers. Nothing here ever opens a file for writing.
+//! Filesystem helpers. Only `write_text` writes, and only on an explicit save.
 use std::{
     fs,
     io::{self, Read},
@@ -48,6 +48,31 @@ pub fn read_text(path: &Path) -> Result<String, String> {
         .and_then(|mut f| f.read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
     decode(bytes)
+}
+
+/// Replace a regular file's contents atomically: write a sibling temp file with the same
+/// permissions, then rename it over the original. A failed save leaves the original intact.
+pub fn write_text(path: &Path, text: &str) -> io::Result<()> {
+    use std::io::Write;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("no file name"))?;
+    let tmp = path.with_file_name(format!(".{}.slate-save", name.to_string_lossy()));
+    let result = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::set_permissions(&tmp, meta.permissions())?;
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 pub fn decode(bytes: Vec<u8>) -> Result<String, String> {
@@ -107,5 +132,23 @@ mod tests {
         assert!(read_text(&d.join("bad")).is_err());
         assert!(read_text(&d.join("missing")).is_err());
         assert!(read_text(&d).is_err());
+    }
+
+    #[test]
+    fn write_replaces_contents_keeps_mode_and_leaves_no_temp() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("write");
+        let f = d.join("m.sql");
+        fs::write(&f, "old").unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o640)).unwrap();
+        write_text(&f, "new é").unwrap();
+        assert_eq!(read_text(&f).unwrap(), "new é");
+        assert_eq!(
+            fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(list_dir(&d).unwrap().len(), 1); // temp file renamed away
+        assert!(write_text(&d.join("missing"), "x").is_err()); // never creates files
+        assert!(write_text(&d, "x").is_err());
     }
 }

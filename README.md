@@ -1,6 +1,6 @@
 # Slate (GPUI editor POC)
 
-Resizable project tree + one in-memory plain-text editor. Slate never writes project files.
+Resizable project tree + one plain-text editor. Slate writes a file only when you save it (⌘S).
 
 ## Prerequisites
 macOS on Apple Silicon, Rust stable (tested 1.100.1). The build succeeded without the Metal compiler (`xcrun metal` absent), via GPUI runtime shaders.
@@ -10,7 +10,7 @@ macOS on Apple Silicon, Rust stable (tested 1.100.1). The build succeeded withou
 cargo run --release -- "/path/to/my repo"   # folder argument
 cargo run --release                         # then Open Folder (⌘O or sidebar button)
 ```
-⌘S saves the buffer in memory only (kept until the folder/app closes; disk is never written).
+⌘S saves the open file to disk (atomic replace, permissions kept). No autosave.
 Light/dark follows macOS at launch; toggle with ⌘⇧L, the Slate menu or the sidebar button.
 UI and editor use the bundled OpenMono Nerd font (`assets/fonts`, SIL OFL).
 Binary: `target/release/slate`.
@@ -27,9 +27,9 @@ target/release/slate "/tmp/slate fx"        # run the binary directly
 ```
 Walk through the manual scenarios below, then verify nothing was written:
 ```
-shasum -a 256 -c /tmp/before.sha            # every line must say OK
+shasum -a 256 -c /tmp/before.sha            # OK for every file you did not save
 ```
-Optionally test on a real repo: `target/release/slate "/path/to/my repo"` (read-only; edits are never saved).
+Optionally test on a real repo: `target/release/slate "/path/to/my repo"` (files change only if you press ⌘S).
 Measure with Activity Monitor (memory, CPU after 30 s idle) and `ls -l target/release/slate` (binary size).
 
 ## Dependencies (exact pins, Cargo.lock committed)
@@ -42,11 +42,11 @@ Measure with Activity Monitor (memory, CPU after 30 s idle) and `ls -l target/re
 ## Manual scenarios (disposable fixture, not a real repo)
 1. Launch with a path containing spaces; sidebar lists immediate entries only.
 2. Expand/collapse nested dirs; two same-named files in different dirs open the right one.
-3. Click a SQL file, type, ⌘Z/⇧⌘Z, ⌘C/⌘V; header shows "●", status bar "● modified — ⌘S to save in memory".
+3. Click a SQL file, type, ⌘Z/⇧⌘Z, ⌘C/⌘V; header shows "●", status bar "● modified — ⌘S to save".
 4. Drag the divider with an edited file; text, selection, scroll survive.
 5. With edits, click another file / Open Folder / ⌘Q / close window: Discard/Cancel prompt; Cancel keeps everything.
 6. Open binary (NUL), invalid-UTF-8, deleted, unreadable files: red notice, previous buffer kept.
 7. Cancel the folder picker; open an invalid path (`cargo run -- /nope`): the workspace is untouched / readable error.
 8. With an edited file, toggle ⌘⇧L: palette switches, text and modified state kept.
-9. Edit a file, ⌘S, open another file (no prompt), reopen: saved text shown. ⌘Q then prompts about memory saves.
-10. Compare `find . -type f -exec shasum -a 256 {} +` before and after.
+9. Edit a file, ⌘S: status "saved", file on disk updated; open another file (no prompt), reopen: saved text shown. Make a file read-only (`chmod a-w`), edit, ⌘S: red error, buffer stays modified.
+10. Compare `find . -type f -exec shasum -a 256 {} +` before and after: only files you saved changed.

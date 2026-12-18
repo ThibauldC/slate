@@ -25,12 +25,6 @@ pub fn needs_prompt(dirty: bool, edits: u64, confirmed: Option<u64>) -> bool {
     dirty && confirmed != Some(edits)
 }
 
-/// Whether an action loses work. Switching files loses only unsaved edits; leaving the
-/// workspace (folder switch, close, quit) also loses buffers saved in memory.
-pub fn would_lose(dirty: bool, has_saved: bool, leaving: bool) -> bool {
-    dirty || (leaving && has_saved)
-}
-
 pub struct Node {
     pub id: usize,
     pub name: String,
@@ -165,14 +159,6 @@ mod tests {
         assert!(needs_prompt(true, 4, Some(3))); // typed during pending load
         assert!(needs_prompt(true, 1, Some(0))); // clean at request, typed during load
         assert!(!needs_prompt(false, 4, Some(3)));
-    }
-
-    #[test]
-    fn memory_saves_only_guard_leaving() {
-        assert!(!would_lose(false, false, true));
-        assert!(!would_lose(false, true, false)); // file switch keeps memory saves
-        assert!(would_lose(false, true, true)); // quit/close/folder switch drops them
-        assert!(would_lose(true, false, false));
     }
 
     #[test]
