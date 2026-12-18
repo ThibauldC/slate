@@ -1,0 +1,11 @@
+[package]
+name = "slate"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Exact pin: gpui-kit re-exports the GPUI it was built against (gpui 0.3.0), so no second GPUI copy.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+
+[profile.release]
+strip = "symbols"
