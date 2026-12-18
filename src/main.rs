@@ -20,6 +20,8 @@ use std::path::PathBuf;
 
 actions!(slate, [Quit, OpenFolder]);
 
+const FONT: &str = "OpenMono Nerd";
+
 struct Workspace {
     root: Option<PathBuf>,
     model: Tree,
@@ -503,9 +505,19 @@ fn main() {
     let root_arg = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
+        // Bundled so the app looks the same without the font installed.
+        cx.text_system()
+            .add_fonts(vec![
+                include_bytes!("../assets/fonts/OpenMonoNerd-Regular.ttf").as_slice().into(),
+                include_bytes!("../assets/fonts/OpenMonoNerd-Medium.ttf").as_slice().into(),
+                include_bytes!("../assets/fonts/OpenMonoNerd-SemiBold.ttf").as_slice().into(),
+            ])
+            .expect("bundled fonts load");
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         Theme::change(ThemeMode::Dark, None, cx);
         Theme::update(cx, |t| {
+            t.font_family = FONT.into();
+            t.mono_font_family = FONT.into();
             t.colors.background = rgb(0x1e1f22).into();
             t.colors.sidebar = rgb(0x25262a).into();
             t.colors.selection = rgba(0x8b5cf666).into();
