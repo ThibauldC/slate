@@ -17,10 +17,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use state::{Generation, Node, Tree, needs_prompt};
+use state::{Generation, Node, Tree, needs_prompt, would_lose};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-actions!(slate, [Quit, OpenFolder, ToggleTheme]);
+actions!(slate, [Quit, OpenFolder, ToggleTheme, Save]);
 
 const FONT: &str = "OpenMono Nerd";
 
@@ -58,6 +59,8 @@ struct Workspace {
     current: Option<PathBuf>,
     notice: Option<String>,
     dirty: bool,
+    /// Buffers saved with ⌘S. Memory only: reopening a file shows this instead of disk.
+    saved: HashMap<PathBuf, String>,
     /// Edits since the last load; lets a pending load notice typing after a discard answer.
     edits: u64,
     root_gen: Generation,
@@ -107,6 +110,7 @@ impl Workspace {
             current: None,
             notice: None,
             dirty: false,
+            saved: HashMap::new(),
             edits: 0,
             root_gen: Generation::default(),
             file_gen: Generation::default(),
@@ -119,19 +123,32 @@ impl Workspace {
         this
     }
 
-    /// Run `then` now, or after the user agrees to discard unsaved edits.
-    fn guard(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
-        if !self.dirty {
+    /// Run `then` now, or after the user agrees to discard what it would lose.
+    /// `leaving` means the whole workspace goes away (folder switch, close, quit),
+    /// taking memory-saved buffers with it.
+    fn guard(&mut self, leaving: bool, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+        if !would_lose(self.dirty, !self.saved.is_empty(), leaving) {
             return then(self, window, cx);
         }
         if self.prompting {
             return;
         }
         self.prompting = true;
+        let (title, detail) = if self.dirty {
+            (
+                "Discard unsaved edits?",
+                "Save with ⌘S to keep them in memory. Slate never writes your files.",
+            )
+        } else {
+            (
+                "Discard files saved in memory?",
+                "Memory saves are lost when the folder closes. Slate never writes your files.",
+            )
+        };
         let rx = window.prompt(
             PromptLevel::Warning,
-            "Discard unsaved edits?",
-            Some("Edits are kept in memory only. Slate never writes your files."),
+            title,
+            Some(detail),
             &["Discard", "Cancel"],
             cx,
         );
@@ -165,6 +182,7 @@ impl Workspace {
             };
             this.update_in(cx, |this, window, cx| {
                 this.guard(
+                    true,
                     window,
                     cx,
                     Box::new(move |this, window, cx| this.switch_root(path, window, cx)),
@@ -203,6 +221,7 @@ impl Workspace {
                         this.model = Tree::new(entries);
                         this.current = None;
                         this.dirty = false;
+                        this.saved.clear();
                         this.notice = None;
                         this.refresh_tree(cx);
                     }
@@ -274,6 +293,7 @@ impl Workspace {
         let was_dirty = self.dirty;
         let edits = self.edits;
         self.guard(
+            false,
             window,
             cx,
             Box::new(move |this, window, cx| {
@@ -290,12 +310,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let g = self.file_gen.bump();
+        let memory = self.saved.get(&path).cloned();
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
-            let text = cx
-                .background_executor()
-                .spawn(async move { fs::read_text(&p) })
-                .await;
+            let text = match memory {
+                Some(text) => Ok(text),
+                None => {
+                    cx.background_executor()
+                        .spawn(async move { fs::read_text(&p) })
+                        .await
+                }
+            };
             this.update_in(cx, |this, window, cx| {
                 if !this.file_gen.is_current(g) {
                     return; // a later selection superseded this one
@@ -308,6 +333,7 @@ impl Workspace {
                     Ok(text) if needs_prompt(this.dirty, this.edits, confirmed) => {
                         // The user typed while the file was loading.
                         this.guard(
+                            false,
                             window,
                             cx,
                             Box::new(move |this, window, cx| this.apply(g, path, text, window, cx)),
@@ -341,6 +367,18 @@ impl Workspace {
         self.edits = 0;
         self.notice = None;
         self.refresh_tree(cx);
+        cx.notify();
+    }
+
+    /// Keep the buffer in memory for this file. Undo history is kept; disk is never touched.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.current.clone() else {
+            return;
+        };
+        let text = self.editor.read(cx).value().to_string();
+        self.saved.insert(path, text);
+        self.dirty = false;
+        self.edits = 0;
         cx.notify();
     }
 
@@ -541,7 +579,9 @@ impl Workspace {
             });
         let status = StatusBar::new()
             .left(if self.dirty {
-                "● modified (in memory)"
+                "● modified — ⌘S to save in memory"
+            } else if self.saved.contains_key(current) {
+                "saved in memory"
             } else {
                 "unchanged"
             })
@@ -585,8 +625,9 @@ impl Render for Workspace {
             };
             apply_theme(mode, cx);
         });
+        col = col.on_action(cx.listener(|this, _: &Save, _, cx| this.save(cx)));
         col = col.on_action(cx.listener(|this, _: &Quit, window, cx| {
-            this.guard(window, cx, Box::new(|_, _, cx| cx.quit()));
+            this.guard(true, window, cx, Box::new(|_, _, cx| cx.quit()));
         }));
         if let Some(n) = &self.notice {
             col = col.child(
@@ -693,10 +734,12 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-o", OpenFolder, None),
+            KeyBinding::new("cmd-s", Save, None),
             KeyBinding::new("cmd-shift-l", ToggleTheme, None),
         ]);
         cx.set_menus([Menu::new("Slate").items([
             MenuItem::action("Open Folder…", OpenFolder),
+            MenuItem::action("Save to Memory", Save),
             MenuItem::action("Toggle Light/Dark", ToggleTheme),
             MenuItem::separator(),
             MenuItem::action("Quit Slate", Quit),
@@ -718,10 +761,15 @@ fn main() {
             window.on_window_should_close(cx, move |window, cx| {
                 // Close only when clean, or after the user confirms discarding.
                 weak.update(cx, |this, cx| {
-                    if !this.dirty {
+                    if !would_lose(this.dirty, !this.saved.is_empty(), true) {
                         return true;
                     }
-                    this.guard(window, cx, Box::new(|_, window, _| window.remove_window()));
+                    this.guard(
+                        true,
+                        window,
+                        cx,
+                        Box::new(|_, window, _| window.remove_window()),
+                    );
                     false
                 })
                 .unwrap_or(true)
