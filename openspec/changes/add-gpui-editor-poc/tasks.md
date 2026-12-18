@@ -5,7 +5,7 @@
 
 ## 2. Workspace and navigation
 
-- [ ] 2.1 Build the dark split layout, resizable divider, path header and empty state.
+- [ ] 2.1 Build the light/dark split layout, resizable divider, path header, status bar and empty state.
 - [ ] 2.2 Support a folder argument and native picker, including cancellation and invalid paths.
 - [ ] 2.3 Implement lazy directory reads, ordering, expansion and recoverable errors.
 

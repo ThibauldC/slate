@@ -10,6 +10,8 @@ macOS on Apple Silicon, Rust stable (tested 1.100.1). The build succeeded withou
 cargo run --release -- "/path/to/my repo"   # folder argument
 cargo run --release                         # then Open Folder (⌘O or sidebar button)
 ```
+Light/dark follows macOS at launch; toggle with ⌘⇧L, the Slate menu or the sidebar button.
+UI and editor use the bundled OpenMono Nerd font (`assets/fonts`, SIL OFL).
 Binary: `target/release/slate`.
 
 ## Test locally with a release build
@@ -39,7 +41,8 @@ Measure with Activity Monitor (memory, CPU after 30 s idle) and `ls -l target/re
 ## Manual scenarios (disposable fixture, not a real repo)
 1. Launch with a path containing spaces; sidebar lists immediate entries only.
 2. Expand/collapse nested dirs; two same-named files in different dirs open the right one.
-3. Click a SQL file, type, ⌘Z/⇧⌘Z, ⌘C/⌘V; header shows "● modified".
+3. Click a SQL file, type, ⌘Z/⇧⌘Z, ⌘C/⌘V; header shows "●", status bar "● modified (in memory)".
+9. With an edited file, toggle ⌘⇧L: palette switches, text and modified state kept.
 4. Drag the divider with an edited file; text, selection, scroll survive.
 5. With edits, click another file / Open Folder / ⌘Q / close window: Discard/Cancel prompt; Cancel keeps everything.
 6. Open binary (NUL), invalid-UTF-8, deleted, unreadable files: red notice, previous buffer kept.

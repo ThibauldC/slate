@@ -1,11 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: Resizable editor workspace
-The app SHALL show one dark macOS window with a resizable file tree and a single GPUI Kit Editor with line numbers, monospaced plain text and no syntax highlighting.
+The app SHALL show one macOS window with a resizable file tree and a single GPUI Kit Editor with line numbers, monospaced plain text and no syntax highlighting. It SHALL start in the system light or dark appearance and let the user toggle between them.
 
 #### Scenario: Resize while editing
 - **WHEN** the user drags the divider with an edited SQL file open
 - **THEN** both panes remain usable and the buffer, selection and scroll position survive the resize
+
+#### Scenario: Toggle appearance
+- **WHEN** the user toggles light/dark mode with an edited file open
+- **THEN** the whole window switches palette and the buffer, selection and modification state are unchanged
 
 ### Requirement: Load actual file contents
 The editor SHALL read regular UTF-8 files asynchronously, display the relative path and prevent failed or stale loads from replacing valid content.
