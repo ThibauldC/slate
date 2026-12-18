@@ -3,7 +3,7 @@
 Resizable project tree + one in-memory plain-text editor. Slate never writes project files.
 
 ## Prerequisites
-macOS on Apple Silicon, Rust stable (tested 1.100.1), full Xcode (Metal shader compiler; GPUI needs it only if `runtime_shaders` is off — the pinned build uses runtime shaders).
+macOS on Apple Silicon, Rust stable (tested 1.100.1). The build succeeded without the Metal compiler (`xcrun metal` absent), via GPUI runtime shaders.
 
 ## Run
 ```
