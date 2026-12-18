@@ -1,4 +1,4 @@
-//! UI-independent workspace state: lazy tree model, stale-request tracking, discard rule.
+//! UI-independent workspace state: lazy tree model, stale-request tracking, tab closing.
 use crate::fs::Entry;
 use std::path::{Path, PathBuf};
 
@@ -19,10 +19,20 @@ impl Generation {
     }
 }
 
-/// Whether replacing the buffer needs a discard prompt. `confirmed` is the edit count the user
-/// already agreed to discard; typing after that (even during a pending load) asks again.
-pub fn needs_prompt(dirty: bool, edits: u64, confirmed: Option<u64>) -> bool {
-    dirty && confirmed != Some(edits)
+/// Tab to activate after closing `closed`, given the active tab before and the count after.
+/// Closing the active tab moves to its right neighbour, else the new last tab.
+pub fn after_close(active: Option<usize>, closed: usize, remaining: usize) -> Option<usize> {
+    let active = active?;
+    if remaining == 0 {
+        return None;
+    }
+    Some(if active > closed {
+        active - 1
+    } else if active == closed {
+        closed.min(remaining - 1)
+    } else {
+        active
+    })
 }
 
 pub struct Node {
@@ -152,13 +162,13 @@ mod tests {
     }
 
     #[test]
-    fn discard_rule() {
-        assert!(!needs_prompt(false, 3, None));
-        assert!(needs_prompt(true, 3, None));
-        assert!(!needs_prompt(true, 3, Some(3))); // confirmed, no new typing
-        assert!(needs_prompt(true, 4, Some(3))); // typed during pending load
-        assert!(needs_prompt(true, 1, Some(0))); // clean at request, typed during load
-        assert!(!needs_prompt(false, 4, Some(3)));
+    fn close_picks_neighbour() {
+        assert_eq!(after_close(Some(1), 1, 2), Some(1)); // [a,B,c] -> [a,C]
+        assert_eq!(after_close(Some(2), 2, 2), Some(1)); // last closed -> new last
+        assert_eq!(after_close(Some(2), 0, 2), Some(1)); // left of active shifts index
+        assert_eq!(after_close(Some(0), 2, 2), Some(0)); // right of active: unchanged
+        assert_eq!(after_close(Some(0), 0, 0), None);
+        assert_eq!(after_close(None, 0, 1), None);
     }
 
     #[test]

@@ -12,15 +12,27 @@ use gpui_kit::component::{
     list::ListItem,
     resizable::{h_resizable, resizable_panel},
     status_bar::StatusBar,
+    tab::{Tab, TabBar},
     tree::{TreeEvent, TreeItem, TreeState, tree},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use state::{Generation, Node, Tree, needs_prompt};
+use state::{Generation, Node, Tree, after_close};
 use std::path::PathBuf;
 
-actions!(slate, [Quit, OpenFolder, ToggleTheme, Save]);
+actions!(
+    slate,
+    [
+        Quit,
+        OpenFolder,
+        ToggleTheme,
+        Save,
+        CloseTab,
+        NextTab,
+        PrevTab
+    ]
+);
 
 const FONT: &str = "OpenMono Nerd";
 
@@ -49,70 +61,59 @@ fn glyph(name: &str, is_dir: bool, expanded: bool, cx: &App) -> (&'static str, H
     }
 }
 
+/// One open file. Each tab owns its editor, so undo history and scroll survive switching.
+struct OpenFile {
+    path: PathBuf,
+    editor: Entity<EditorState>,
+    dirty: bool,
+    /// Edits since open; a save clears `dirty` only if no typing happened during it.
+    edits: u64,
+    saving: bool,
+    _sub: Subscription,
+}
+
 struct Workspace {
     root: Option<PathBuf>,
     model: Tree,
     tree_state: Entity<TreeState>,
-    editor: Entity<EditorState>,
-    /// Path of the file shown in the editor.
-    current: Option<PathBuf>,
+    tabs: Vec<OpenFile>,
+    active: Option<usize>,
     notice: Option<String>,
-    dirty: bool,
-    saving: bool,
-    /// Edits since the last load; lets a pending load notice typing after a discard answer.
-    edits: u64,
     root_gen: Generation,
     file_gen: Generation,
     prompting: bool,
+    tab_scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
 type Then = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 impl Workspace {
-    fn new(root_arg: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| {
-            // No language is set: plain text, no highlighting (grammars are not compiled in).
-            EditorState::new(window, cx)
-                .line_number(true)
-                .indent_guides(false)
-                .soft_wrap(false)
-        });
+    fn new(root_arg: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let tree_state = cx.new(|cx| TreeState::new(cx));
-        let _subs = vec![
-            cx.subscribe(&editor, |this, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.edits += 1;
-                    this.dirty = true;
-                    cx.notify();
-                }
-            }),
-            cx.subscribe(&tree_state, |this, _, ev: &TreeEvent, cx| {
-                let (id, expand) = match ev {
-                    TreeEvent::Expanded(id) => (id, true),
-                    TreeEvent::Collapsed(id) => (id, false),
-                };
-                let Ok(id) = id.parse::<usize>() else { return };
-                if !expand {
-                    this.model.collapse(id);
-                } else if let Some(dir) = this.model.expand(id) {
-                    this.load_dir(id, dir, cx);
-                }
-            }),
-        ];
+        let _subs = vec![cx.subscribe(&tree_state, |this, _, ev: &TreeEvent, cx| {
+            let (id, expand) = match ev {
+                TreeEvent::Expanded(id) => (id, true),
+                TreeEvent::Collapsed(id) => (id, false),
+            };
+            let Ok(id) = id.parse::<usize>() else { return };
+            if !expand {
+                this.model.collapse(id);
+            } else if let Some(dir) = this.model.expand(id) {
+                this.load_dir(id, dir, cx);
+            }
+        })];
         let mut this = Self {
             root: None,
             model: Tree::default(),
             tree_state,
-            editor,
-            current: None,
+            tabs: Vec::new(),
+            active: None,
             notice: None,
-            dirty: false,
-            saving: false,
-            edits: 0,
             root_gen: Generation::default(),
             file_gen: Generation::default(),
             prompting: false,
+            tab_scroll: ScrollHandle::new(),
             _subs,
         };
         if let Some(p) = root_arg {
@@ -121,9 +122,23 @@ impl Workspace {
         this
     }
 
-    /// Run `then` now, or after the user agrees to discard unsaved edits.
-    fn guard(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
-        if !self.dirty {
+    fn any_dirty(&self) -> bool {
+        self.tabs.iter().any(|t| t.dirty)
+    }
+
+    fn current(&self) -> Option<&OpenFile> {
+        self.active.and_then(|ix| self.tabs.get(ix))
+    }
+
+    /// Run `then` now, or after the user agrees to discard unsaved edits when `loses_edits`.
+    fn guard(
+        &mut self,
+        loses_edits: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Then,
+    ) {
+        if !loses_edits {
             return then(self, window, cx);
         }
         if self.prompting {
@@ -167,6 +182,7 @@ impl Workspace {
             };
             this.update_in(cx, |this, window, cx| {
                 this.guard(
+                    this.any_dirty(),
                     window,
                     cx,
                     Box::new(move |this, window, cx| this.switch_root(path, window, cx)),
@@ -203,8 +219,8 @@ impl Workspace {
                         this.file_gen.bump(); // cancel pending file loads from the old root
                         this.root = Some(path);
                         this.model = Tree::new(entries);
-                        this.current = None;
-                        this.dirty = false;
+                        this.tabs.clear();
+                        this.active = None;
                         this.notice = None;
                         this.refresh_tree(cx);
                     }
@@ -259,8 +275,7 @@ impl Workspace {
                 .collect()
         }
         let items = items(&self.model.roots);
-        let current = self.current.clone();
-        let selected = current.and_then(|p| self.model.id_of_path(&p));
+        let selected = self.current().and_then(|t| self.model.id_of_path(&t.path));
         self.tree_state.update(cx, |t, cx| {
             t.set_items(items, cx);
             if let Some(ix) = selected.and_then(|id| t.index_of(&id.to_string().into())) {
@@ -269,29 +284,12 @@ impl Workspace {
         });
     }
 
+    /// Activate the file's tab, or load it into a new tab. Only the latest request wins.
     fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.as_ref() == Some(&path) {
-            return;
-        }
-        let was_dirty = self.dirty;
-        let edits = self.edits;
-        self.guard(
-            window,
-            cx,
-            Box::new(move |this, window, cx| {
-                this.begin_load(path, was_dirty.then_some(edits), window, cx)
-            }),
-        );
-    }
-
-    fn begin_load(
-        &mut self,
-        path: PathBuf,
-        confirmed: Option<u64>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let g = self.file_gen.bump();
+        if let Some(ix) = self.tabs.iter().position(|t| t.path == path) {
+            return self.activate(ix, window, cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
             let text = cx
@@ -307,15 +305,7 @@ impl Workspace {
                         this.notice = Some(format!("Cannot open {}: {e}", this.display(&path)));
                         cx.notify();
                     }
-                    Ok(text) if needs_prompt(this.dirty, this.edits, confirmed) => {
-                        // The user typed while the file was loading.
-                        this.guard(
-                            window,
-                            cx,
-                            Box::new(move |this, window, cx| this.apply(g, path, text, window, cx)),
-                        );
-                    }
-                    Ok(text) => this.apply(g, path, text, window, cx),
+                    Ok(text) => this.add_tab(path, text, window, cx),
                 }
             })
             .ok();
@@ -323,40 +313,102 @@ impl Workspace {
         .detach();
     }
 
-    fn apply(
+    fn add_tab(
         &mut self,
-        g: u64,
         path: PathBuf,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.file_gen.is_current(g) {
-            return;
-        }
-        self.editor.update(cx, |e, cx| {
-            e.set_value(text, window, cx); // clears undo history, emits no Change
-            e.focus(window, cx);
+        let editor = cx.new(|cx| {
+            // No language is set: plain text, no highlighting (grammars are not compiled in).
+            let mut e = EditorState::new(window, cx)
+                .line_number(true)
+                .indent_guides(false)
+                .soft_wrap(false);
+            e.set_value(text, window, cx); // fresh undo history, emits no Change
+            e
         });
-        self.current = Some(path);
-        self.dirty = false;
-        self.edits = 0;
+        let _sub = cx.subscribe(&editor, |this, editor, ev: &InputEvent, cx| {
+            if !matches!(ev, InputEvent::Change) {
+                return;
+            }
+            if let Some(t) = this.tabs.iter_mut().find(|t| t.editor == editor) {
+                t.edits += 1;
+                t.dirty = true;
+                cx.notify();
+            }
+        });
+        self.tabs.push(OpenFile {
+            path,
+            editor,
+            dirty: false,
+            edits: 0,
+            saving: false,
+            _sub,
+        });
+        self.activate(self.tabs.len() - 1, window, cx);
+    }
+
+    fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        tab.editor.update(cx, |e, cx| e.focus(window, cx));
+        self.active = Some(ix);
         self.notice = None;
         self.refresh_tree(cx);
         cx.notify();
     }
 
-    /// Write the buffer to its file off the UI thread. Typing during the write keeps it dirty.
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.current.clone() else {
+    /// Step the active tab by `delta`, wrapping around.
+    fn cycle(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(ix), n) = (self.active, self.tabs.len()) else {
             return;
         };
-        if self.saving {
+        self.activate(
+            (ix as isize + delta).rem_euclid(n as isize) as usize,
+            window,
+            cx,
+        );
+    }
+
+    /// Close a tab, asking first if it has unsaved edits.
+    fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let path = tab.path.clone();
+        self.guard(
+            tab.dirty,
+            window,
+            cx,
+            Box::new(move |this, window, cx| {
+                // Look up again: tabs may have changed while the prompt was open.
+                let Some(ix) = this.tabs.iter().position(|t| t.path == path) else {
+                    return;
+                };
+                this.tabs.remove(ix);
+                match after_close(this.active, ix, this.tabs.len()) {
+                    Some(next) => this.activate(next, window, cx),
+                    None => {
+                        this.active = None;
+                        this.refresh_tree(cx);
+                        cx.notify();
+                    }
+                }
+            }),
+        );
+    }
+
+    /// Write the buffer to its file off the UI thread. Typing during the write keeps it dirty.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.and_then(|ix| self.tabs.get_mut(ix)) else {
+            return;
+        };
+        if tab.saving {
             return;
         }
-        self.saving = true;
-        let text = self.editor.read(cx).value().to_string();
-        let edits = self.edits;
+        tab.saving = true;
+        let path = tab.path.clone();
+        let text = tab.editor.read(cx).value().to_string();
+        let edits = tab.edits;
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
             let result = cx
@@ -364,14 +416,19 @@ impl Workspace {
                 .spawn(async move { fs::write_text(&p, &text) })
                 .await;
             this.update(cx, |this, cx| {
-                this.saving = false;
+                // The tab may have been closed during the write; the file is saved either way.
+                let tab = this.tabs.iter_mut().find(|t| t.path == path);
                 match result {
                     Err(e) => {
+                        if let Some(t) = tab {
+                            t.saving = false;
+                        }
                         this.notice = Some(format!("Cannot save {}: {e}", this.display(&path)))
                     }
                     Ok(()) => {
-                        if this.current.as_ref() == Some(&path) && this.edits == edits {
-                            this.dirty = false;
+                        if let Some(t) = tab {
+                            t.saving = false;
+                            t.dirty &= t.edits != edits;
                         }
                         this.notice = None;
                     }
@@ -522,7 +579,7 @@ impl Workspace {
     }
 
     fn main_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(current) = &self.current else {
+        let Some(current) = self.current() else {
             return v_flex()
                 .size_full()
                 .items_center()
@@ -544,59 +601,70 @@ impl Workspace {
                 )
                 .into_any_element();
         };
-        let name = current
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let (icon, color) = glyph(&name, false, false, cx);
-        let rel = self.display(current);
-        let dir = std::path::Path::new(&rel)
-            .parent()
-            .map(|p| p.display().to_string())
-            .filter(|p| !p.is_empty());
-        let header = h_flex()
-            .h(px(34.))
-            .px_3()
-            .gap_2()
-            .items_center()
-            .text_xs()
-            .bg(cx.theme().sidebar)
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(div().text_color(color).child(icon))
-            .child(div().text_color(cx.theme().foreground).child(name))
-            .when(self.dirty, |h| {
-                h.child(div().text_color(cx.theme().warning).child("●"))
-            })
-            .when_some(dir, |h, d| {
-                h.child(
-                    div()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(d),
+        let tabs = self.tabs.iter().enumerate().map(|(ix, t)| {
+            let name = t
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let (icon, color) = glyph(&name, false, false, cx);
+            // A dirty tab shows ● in place of the close button until hovered, like most editors.
+            let close = Button::new(("close-tab", ix))
+                .icon(IconName::Close)
+                .xsmall()
+                .ghost()
+                .tooltip("Close (⌘W)")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_tab(ix, window, cx)
+                }));
+            Tab::new()
+                .label(name)
+                .prefix(div().pl_2().text_color(color).child(icon))
+                .suffix(
+                    h_flex()
+                        .pr_1()
+                        .gap_0p5()
+                        .items_center()
+                        .when(t.dirty, |h| {
+                            h.child(div().text_color(cx.theme().warning).child("●"))
+                        })
+                        .child(close),
                 )
-            });
+        });
+        let bar = TabBar::new("tabs")
+            .track_scroll(&self.tab_scroll)
+            .selected_index(self.active.unwrap_or(0))
+            .on_click(cx.listener(|this, ix: &usize, window, cx| this.activate(*ix, window, cx)))
+            .children(tabs);
+        let rel = self.display(&current.path);
         let status = StatusBar::new()
-            .left(if self.saving {
+            .left(if current.saving {
                 "saving…"
-            } else if self.dirty {
+            } else if current.dirty {
                 "● modified — ⌘S to save"
             } else {
                 "saved"
             })
+            .left(
+                div()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(rel),
+            )
             .right(
                 current
+                    .path
                     .extension()
                     .map(|e| e.to_string_lossy().to_uppercase())
                     .unwrap_or_else(|| "TEXT".into()),
             );
         v_flex()
             .size_full()
-            .child(header)
+            .child(bar)
             .child(
-                Editor::new(&self.editor)
+                Editor::new(&current.editor)
                     .bordered(false)
                     .p_0()
                     .h(relative(1.))
@@ -626,8 +694,16 @@ impl Render for Workspace {
             apply_theme(mode, cx);
         });
         col = col.on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)));
+        col = col.on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+            if let Some(ix) = this.active {
+                this.close_tab(ix, window, cx);
+            }
+        }));
+        col = col.on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)));
+        col =
+            col.on_action(cx.listener(|this, _: &PrevTab, window, cx| this.cycle(-1, window, cx)));
         col = col.on_action(cx.listener(|this, _: &Quit, window, cx| {
-            this.guard(window, cx, Box::new(|_, _, cx| cx.quit()));
+            this.guard(this.any_dirty(), window, cx, Box::new(|_, _, cx| cx.quit()));
         }));
         if let Some(n) = &self.notice {
             col = col.child(
@@ -735,11 +811,19 @@ fn main() {
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-o", OpenFolder, None),
             KeyBinding::new("cmd-s", Save, None),
+            KeyBinding::new("cmd-w", CloseTab, None),
+            KeyBinding::new("cmd-shift-]", NextTab, None),
+            KeyBinding::new("cmd-shift-[", PrevTab, None),
+            KeyBinding::new("ctrl-tab", NextTab, None),
+            KeyBinding::new("ctrl-shift-tab", PrevTab, None),
             KeyBinding::new("cmd-shift-l", ToggleTheme, None),
         ]);
         cx.set_menus([Menu::new("Slate").items([
             MenuItem::action("Open Folder…", OpenFolder),
             MenuItem::action("Save", Save),
+            MenuItem::action("Close Tab", CloseTab),
+            MenuItem::action("Next Tab", NextTab),
+            MenuItem::action("Previous Tab", PrevTab),
             MenuItem::action("Toggle Light/Dark", ToggleTheme),
             MenuItem::separator(),
             MenuItem::action("Quit Slate", Quit),
@@ -756,15 +840,20 @@ fn main() {
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
-            let view = cx.new(|cx| Workspace::new(root_arg, window, cx));
+            let view = cx.new(|cx| Workspace::new(root_arg, cx));
             let weak = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 // Close only when clean, or after the user confirms discarding.
                 weak.update(cx, |this, cx| {
-                    if !this.dirty {
+                    if !this.any_dirty() {
                         return true;
                     }
-                    this.guard(window, cx, Box::new(|_, window, _| window.remove_window()));
+                    this.guard(
+                        true,
+                        window,
+                        cx,
+                        Box::new(|_, window, _| window.remove_window()),
+                    );
                     false
                 })
                 .unwrap_or(true)
