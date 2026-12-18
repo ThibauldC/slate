@@ -12,6 +12,23 @@ cargo run --release                         # then Open Folder (⌘O or sidebar 
 ```
 Binary: `target/release/slate`.
 
+## Test locally with a release build
+```
+cargo build --release
+# disposable fixture so your real repo is never touched
+mkdir -p "/tmp/slate fx/models/staging" "/tmp/slate fx/models/marts"
+echo "select 1" > "/tmp/slate fx/models/staging/orders.sql"
+echo "select 2" > "/tmp/slate fx/models/marts/orders.sql"
+find "/tmp/slate fx" -type f -exec shasum -a 256 {} + > /tmp/before.sha
+target/release/slate "/tmp/slate fx"        # run the binary directly
+```
+Walk through the manual scenarios below, then verify nothing was written:
+```
+shasum -a 256 -c /tmp/before.sha            # every line must say OK
+```
+Optionally test on a real repo: `target/release/slate "/path/to/my repo"` (read-only; edits are never saved).
+Measure with Activity Monitor (memory, CPU after 30 s idle) and `ls -l target/release/slate` (binary size).
+
 ## Dependencies (exact pins, Cargo.lock committed)
 - `gpui-kit =1.0.0` (default features off; `gpui-pre`, `component`, `assets`). It re-exports `gpui 0.3.0`; there is a single GPUI copy (`cargo tree -d` shows no gpui duplicates).
 - No tree-sitter/syntect features: plain text, no highlighting.
