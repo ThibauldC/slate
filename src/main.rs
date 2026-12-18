@@ -11,16 +11,43 @@ use gpui_kit::component::{
     input::{Editor, EditorState, InputEvent},
     list::ListItem,
     resizable::{h_resizable, resizable_panel},
+    status_bar::StatusBar,
     tree::{TreeEvent, TreeItem, TreeState, tree},
     v_flex,
 };
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use state::{Generation, Node, Tree, needs_prompt};
 use std::path::PathBuf;
 
 actions!(slate, [Quit, OpenFolder]);
 
 const FONT: &str = "OpenMono Nerd";
+
+/// Nerd Font glyph and color for a tree entry.
+fn glyph(name: &str, is_dir: bool, expanded: bool, cx: &App) -> (&'static str, Hsla) {
+    let t = cx.theme();
+    if is_dir {
+        return (if expanded { "\u{f115}" } else { "\u{f114}" }, t.blue);
+    }
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref().unwrap_or(name) {
+        "sql" => ("\u{f1c0}", t.yellow),
+        "rs" => ("\u{e7a8}", t.red_light),
+        "py" => ("\u{e73c}", t.blue_light),
+        "md" => ("\u{e73e}", t.cyan),
+        "yml" | "yaml" => ("\u{e6a8}", t.magenta),
+        "json" => ("\u{e60b}", t.yellow_light),
+        "toml" => ("\u{e6b2}", t.green_light),
+        "js" | "mjs" => ("\u{e74e}", t.yellow),
+        "ts" | "tsx" => ("\u{e628}", t.blue),
+        "html" => ("\u{e736}", t.red),
+        "css" => ("\u{e749}", t.blue_light),
+        "lock" => ("\u{f023}", t.muted_foreground),
+        n if n.starts_with(".git") => ("\u{e702}", t.red),
+        _ => ("\u{ea7b}", t.muted_foreground),
+    }
+}
 
 struct Workspace {
     root: Option<PathBuf>,
@@ -338,21 +365,38 @@ impl Workspace {
         let body = if self.root.is_some() {
             tree(&self.tree_state, move |ix, entry, _sel, _w, cx| {
                 let item = entry.item().clone();
-                let icon = if !entry.is_folder() {
-                    IconName::File
-                } else if entry.is_expanded() {
-                    IconName::FolderOpen
-                } else {
-                    IconName::Folder
-                };
                 let is_file = !entry.is_folder();
+                let (icon, color) = glyph(&item.label, !is_file, entry.is_expanded(), cx);
+                let chevron = match (is_file, entry.is_expanded()) {
+                    (true, _) => " ",
+                    (false, true) => "\u{eab4}",
+                    (false, false) => "\u{eab6}",
+                };
+                let muted = cx.theme().muted_foreground;
                 let view = view.clone();
                 view.update(cx, |_, cx| {
                     ListItem::new(ix)
                         .w_full()
-                        .py_0p5()
-                        .pl(px(8.) + px(14.) * entry.depth())
-                        .child(h_flex().gap_2().child(icon).child(item.label.clone()))
+                        .h(px(22.))
+                        .py_0()
+                        .pr_2()
+                        .rounded(px(4.))
+                        .text_size(px(12.))
+                        .pl(px(4.) + px(12.) * entry.depth())
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .overflow_hidden()
+                                .child(div().w(px(12.)).text_color(muted).child(chevron))
+                                .child(div().text_color(color).child(icon))
+                                .child(
+                                    div()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(item.label.clone()),
+                                ),
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if !is_file {
                                 return;
@@ -366,15 +410,24 @@ impl Workspace {
                         }))
                 })
             })
-            .text_sm()
+            .px_1()
+            .py_1()
             .flex_1()
             .into_any_element()
         } else {
-            div()
-                .p_3()
-                .text_sm()
+            v_flex()
+                .p_4()
+                .gap_3()
+                .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Open a folder to browse it.")
+                .child("No folder open.")
+                .child(
+                    Button::new("open-folder-empty")
+                        .label("Open Folder…")
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))),
+                )
                 .into_any_element()
         };
         v_flex()
@@ -382,25 +435,27 @@ impl Workspace {
             .bg(cx.theme().sidebar)
             .child(
                 h_flex()
-                    .px_2()
-                    .py_1()
+                    .h(px(34.))
+                    .pl_3()
+                    .pr_1()
                     .gap_2()
                     .justify_between()
                     .items_center()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().muted_foreground)
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(root_name),
+                            .whitespace_nowrap()
+                            .child(root_name.to_uppercase()),
                     )
                     .child(
                         Button::new("open-folder")
-                            .label("Open Folder")
-                            .small()
+                            .icon(IconName::FolderOpen)
+                            .tooltip("Open Folder… (⌘O)")
+                            .xsmall()
                             .ghost()
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_folder(window, cx)),
@@ -416,40 +471,66 @@ impl Workspace {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .gap_2()
+                .gap_3()
                 .text_color(cx.theme().muted_foreground)
-                .child("Select a file in the sidebar to view and edit it.")
+                .child(
+                    div()
+                        .text_size(px(56.))
+                        .text_color(cx.theme().border)
+                        .child("\u{f1c0}"),
+                )
+                .child(div().text_sm().child("Select a file to view and edit it"))
                 .child(
                     div()
                         .text_xs()
-                        .child("Edits stay in memory; files on disk are never written."),
+                        .opacity(0.7)
+                        .child("⌘O  Open Folder    ⌘Q  Quit"),
                 )
                 .into_any_element();
         };
-        let mut header = h_flex()
+        let name = current
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (icon, color) = glyph(&name, false, false, cx);
+        let rel = self.display(current);
+        let dir = std::path::Path::new(&rel)
+            .parent()
+            .map(|p| p.display().to_string())
+            .filter(|p| !p.is_empty());
+        let header = h_flex()
+            .h(px(34.))
             .px_3()
-            .py_1()
-            .gap_3()
+            .gap_2()
             .items_center()
             .text_xs()
+            .bg(cx.theme().sidebar)
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(
-                div()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(self.display(current)),
+            .child(div().text_color(color).child(icon))
+            .child(div().text_color(cx.theme().foreground).child(name))
+            .when(self.dirty, |h| {
+                h.child(div().text_color(cx.theme().warning).child("●"))
+            })
+            .when_some(dir, |h, d| {
+                h.child(
+                    div()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(d),
+                )
+            });
+        let status = StatusBar::new()
+            .left(if self.dirty { "● modified (in memory)" } else { "unchanged" })
+            .right("read-only on disk")
+            .right(
+                current
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_uppercase())
+                    .unwrap_or_else(|| "TEXT".into()),
             );
-        if self.dirty {
-            header = header.child(div().text_color(cx.theme().warning).child("● modified"));
-        }
-        header = header.child(
-            div()
-                .ml_auto()
-                .flex_none()
-                .text_color(cx.theme().muted_foreground)
-                .child("In-memory only — never saved to disk"),
-        );
         v_flex()
             .size_full()
             .child(header)
@@ -461,6 +542,7 @@ impl Workspace {
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_size(cx.theme().mono_font_size),
             )
+            .child(status)
             .into_any_element()
     }
 }
@@ -481,7 +563,7 @@ impl Render for Workspace {
             col = col.child(
                 div()
                     .px_3()
-                    .py_1()
+                    .py_1p5()
                     .text_xs()
                     .bg(cx.theme().danger)
                     .text_color(gpui::white())
@@ -492,8 +574,8 @@ impl Render for Workspace {
             h_resizable("main")
                 .child(
                     resizable_panel()
-                        .size(px(240.))
-                        .size_range(px(140.)..px(600.))
+                        .size(px(260.))
+                        .size_range(px(160.)..px(600.))
                         .child(self.sidebar(cx)),
                 )
                 .child(resizable_panel().child(self.main_pane(cx))),
@@ -518,11 +600,30 @@ fn main() {
         Theme::update(cx, |t| {
             t.font_family = FONT.into();
             t.mono_font_family = FONT.into();
-            t.colors.background = rgb(0x1e1f22).into();
-            t.colors.sidebar = rgb(0x25262a).into();
-            t.colors.selection = rgba(0x8b5cf666).into();
-            t.colors.list_active = rgba(0x8b5cf633).into();
-            t.colors.border = rgb(0x34353a).into();
+            t.font_size = px(14.);
+            t.mono_font_size = px(13.);
+            t.radius = px(6.);
+            // Muted indigo-slate palette.
+            let c = &mut t.colors;
+            c.background = rgb(0x1a1b26).into();
+            c.foreground = rgb(0xc0caf5).into();
+            c.muted_foreground = rgb(0x737aa2).into();
+            c.sidebar = rgb(0x16161e).into();
+            c.border = rgb(0x24263a).into();
+            c.selection = rgba(0x7aa2f744).into();
+            c.caret = rgb(0x7aa2f7).into();
+            c.list_hover = rgba(0xffffff0a).into();
+            c.list_active = rgba(0x7aa2f726).into();
+            c.list_active_border = rgba(0x00000000).into();
+            c.status_bar = rgb(0x16161e).into();
+            c.status_bar_border = rgb(0x24263a).into();
+            c.primary = rgb(0x7aa2f7).into();
+            c.primary_hover = rgb(0x89b0ff).into();
+            c.primary_foreground = rgb(0x16161e).into();
+            c.warning = rgb(0xe0af68).into();
+            c.danger = rgb(0xb5384c).into();
+            c.scrollbar = rgba(0x00000000).into();
+            c.scrollbar_thumb = rgba(0x7aa2f733).into();
         });
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
