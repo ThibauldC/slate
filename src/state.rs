@@ -34,6 +34,23 @@ pub fn language_for(path: &Path) -> &'static str {
     }
 }
 
+/// Pretty-print JSON or YAML. `None` when the file type has no formatter.
+pub fn format(path: &Path, text: &str) -> Option<Result<String, String>> {
+    match language_for(path) {
+        // shortcut: serde_json drops comments, so JSONC with comments fails to parse; add a CST formatter if needed.
+        "json" => Some(
+            serde_json::from_str::<serde_json::Value>(text)
+                .and_then(|v| serde_json::to_string_pretty(&v))
+                .map(|s| s + "\n")
+                .map_err(|e| e.to_string()),
+        ),
+        "yaml" => Some(
+            pretty_yaml::format_text(text, &Default::default()).map_err(|e| e.to_string()),
+        ),
+        _ => None,
+    }
+}
+
 /// Markdown files can switch to a rendered preview.
 pub fn is_markdown(path: &Path) -> bool {
     language_for(path) == "markdown"
@@ -237,6 +254,15 @@ mod tests {
         assert_eq!(l("src/main.rs"), "rust");
         assert_eq!(l("/r/my.dir/Makefile"), "text");
         assert_eq!(l("notes.unknown"), "text");
+    }
+
+    #[test]
+    fn formats_json_and_yaml() {
+        let f = |p: &str, t: &str| format(Path::new(p), t);
+        assert_eq!(f("a.json", r#"{"b":1,"a":[1,2]}"#).unwrap().unwrap(), "{\n  \"b\": 1,\n  \"a\": [\n    1,\n    2\n  ]\n}\n");
+        assert!(f("a.json", "{oops").unwrap().is_err());
+        assert_eq!(f("a.yml", "a:   1\nb:\n    - x\n").unwrap().unwrap(), "a: 1\nb:\n  - x\n");
+        assert!(f("a.sql", "select 1").is_none());
     }
 
     #[test]

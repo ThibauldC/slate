@@ -32,7 +32,8 @@ actions!(
         CloseTab,
         NextTab,
         PrevTab,
-        TogglePreview
+        TogglePreview,
+        Format
     ]
 );
 
@@ -419,6 +420,33 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Pretty-print the active JSON/YAML buffer as one undoable edit. Other files fall through to ⌘F search.
+    fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.current() else {
+            return cx.propagate();
+        };
+        let editor = tab.editor.clone();
+        let text = editor.read(cx).value().to_string();
+        match state::format(&tab.path, &text) {
+            None => cx.propagate(),
+            Some(Err(e)) => {
+                self.notice = Some(format!("Cannot format {}: {e}", self.display(&tab.path)));
+                cx.notify();
+            }
+            Some(Ok(pretty)) => {
+                self.notice = None;
+                if pretty != text {
+                    editor.update(cx, |e, cx| {
+                        let pos = e.cursor_position();
+                        e.replace_all(pretty, window, cx);
+                        e.set_cursor_position(pos, window, cx);
+                    });
+                }
+                cx.notify();
+            }
+        }
+    }
+
     /// Write the buffer to its file off the UI thread. Typing during the write keeps it dirty.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active.and_then(|ix| self.tabs.get_mut(ix)) else {
@@ -770,6 +798,7 @@ impl Render for Workspace {
             apply_theme(mode, cx);
         });
         col = col.on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)));
+        col = col.on_action(cx.listener(|this, _: &Format, window, cx| this.format(window, cx)));
         col = col.on_action(cx.listener(|this, _: &CloseTab, window, cx| {
             if let Some(ix) = this.active {
                 this.close_tab(ix, window, cx);
@@ -897,10 +926,13 @@ fn main() {
             KeyBinding::new("ctrl-shift-tab", PrevTab, None),
             KeyBinding::new("cmd-shift-l", ToggleTheme, None),
             KeyBinding::new("cmd-shift-v", TogglePreview, None),
+            // Bound after gpui_kit::init so it wins over the editor's ⌘F search; non-JSON/YAML propagates to search.
+            KeyBinding::new("cmd-f", Format, Some("Input")),
         ]);
         cx.set_menus([Menu::new("Slate").items([
             MenuItem::action("Open Folder…", OpenFolder),
             MenuItem::action("Save", Save),
+            MenuItem::action("Format", Format),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Next Tab", NextTab),
             MenuItem::action("Previous Tab", PrevTab),
