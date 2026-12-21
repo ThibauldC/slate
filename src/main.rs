@@ -18,7 +18,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use state::{Generation, Node, Tree, after_close};
+use state::{Generation, Node, Tree, after_close, language_for};
 use std::path::PathBuf;
 
 actions!(
@@ -321,8 +321,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let editor = cx.new(|cx| {
-            // No language is set: plain text, no highlighting (grammars are not compiled in).
             let mut e = EditorState::new(window, cx)
+                .language(language_for(&path))
                 .line_number(true)
                 .indent_guides(false)
                 .soft_wrap(false);

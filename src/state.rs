@@ -19,6 +19,21 @@ impl Generation {
     }
 }
 
+/// Highlighting language for a file, by extension. Names must match grammars enabled in Cargo.toml.
+pub fn language_for(path: &Path) -> &'static str {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    match ext.to_ascii_lowercase().as_str() {
+        "sql" => "sql",
+        "rs" => "rust",
+        "py" | "pyi" => "python",
+        "yml" | "yaml" => "yaml",
+        "md" | "markdown" => "markdown",
+        "toml" => "toml",
+        "json" | "jsonc" => "json",
+        _ => "text",
+    }
+}
+
 /// Tab to activate after closing `closed`, given the active tab before and the count after.
 /// Closing the active tab moves to its right neighbour, else the new last tab.
 pub fn after_close(active: Option<usize>, closed: usize, remaining: usize) -> Option<usize> {
@@ -207,6 +222,26 @@ mod tests {
         let (ma, mb) = (t.roots[0].children[0].id, t.roots[1].children[0].id);
         assert_eq!(t.path_of(ma).unwrap(), PathBuf::from("/r/a/m.sql"));
         assert_eq!(t.path_of(mb).unwrap(), PathBuf::from("/r/b/m.sql"));
+    }
+
+    #[test]
+    fn language_by_extension() {
+        let l = |p: &str| language_for(Path::new(p));
+        assert_eq!(l("/r/models/orders.SQL"), "sql");
+        assert_eq!(l("dbt_project.yml"), "yaml");
+        assert_eq!(l("src/main.rs"), "rust");
+        assert_eq!(l("/r/my.dir/Makefile"), "text");
+        assert_eq!(l("notes.unknown"), "text");
+    }
+
+    #[test]
+    fn mapped_languages_have_grammars() {
+        use gpui_kit::component::highlighter::LanguageRegistry;
+        for ext in ["sql", "rs", "py", "yml", "md", "toml", "json"] {
+            let name = language_for(Path::new("f").with_extension(ext).as_path());
+            let grammar = LanguageRegistry::singleton().language(name);
+            assert!(grammar.is_some_and(|g| g.language.is_some()), "{name}");
+        }
     }
 
     #[test]

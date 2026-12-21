@@ -1,6 +1,6 @@
 # Slate (GPUI editor POC)
 
-Resizable project tree + tabbed plain-text editor. Slate writes a file only when you save it (⌘S).
+Resizable project tree + tabbed editor with syntax highlighting. Slate writes a file only when you save it (⌘S).
 
 ## Prerequisites
 macOS on Apple Silicon, Rust stable (tested 1.100.1). The build succeeded without the Metal compiler (`xcrun metal` absent), via GPUI runtime shaders.
@@ -35,7 +35,7 @@ Measure with Activity Monitor (memory, CPU after 30 s idle) and `ls -l target/re
 
 ## Dependencies (exact pins, Cargo.lock committed)
 - `gpui-kit =1.0.0` (default features off; `gpui-pre`, `component`, `assets`). It re-exports `gpui 0.3.0`; there is a single GPUI copy (`cargo tree -d` shows no gpui duplicates).
-- No tree-sitter/syntect features: plain text, no highlighting.
+- Tree-sitter grammars via gpui-kit features: SQL, Rust, Python, YAML, Markdown, TOML (JSON included). The language comes from the file extension (`state::language_for`); others open as plain text. Adding a language means enabling its `tree-sitter-*` feature and mapping its extension.
 
 ## Checks
 `cargo fmt --check && cargo check && cargo test && cargo build --release`
@@ -51,4 +51,5 @@ Measure with Activity Monitor (memory, CPU after 30 s idle) and `ls -l target/re
 8. With an edited file, toggle ⌘⇧L: palette switches, text and modified state kept.
 9. Edit a file, ⌘S: status "saved", file on disk updated. Make a file read-only (`chmod a-w`), edit, ⌘S: red error, buffer stays modified.
 10. Open three files, edit two, switch with ⌘⇧]/⌘⇧[ and clicks: each keeps its text, undo and ●; reopening from the tree activates the existing tab. Close the middle tab: right neighbour activates.
-11. Compare `find . -type f -exec shasum -a 256 {} +` before and after: only files you saved changed.
+11. Open `.sql`, `.yml`, `.rs` and `.txt` files: the first three are highlighted, `.txt` is plain. Type an unclosed `'` in SQL: colours update live; ⌘Z restores them. Toggle ⌘⇧L: highlight colours switch too.
+12. Compare `find . -type f -exec shasum -a 256 {} +` before and after: only files you saved changed.
