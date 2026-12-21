@@ -5,7 +5,7 @@ mod state;
 
 use gpui_kit::assets::Assets;
 use gpui_kit::component::{
-    ActiveTheme, IconName, Sizable, Theme, ThemeMode,
+    ActiveTheme, IconName, Selectable as _, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Editor, EditorState, InputEvent},
@@ -699,6 +699,9 @@ impl Workspace {
             });
         let body = if current.preview {
             let text = current.editor.read(cx).value();
+            let dir = current.path.parent().map(|d| d.to_path_buf());
+            let md_dir = dir.clone();
+            let view = cx.entity();
             div()
                 .id("md-scroll")
                 .flex_1()
@@ -706,7 +709,26 @@ impl Workspace {
                 .p_4()
                 .child(
                     TextView::markdown(("md-preview", self.active.unwrap_or(0)), text)
-                        .scrollable(true),
+                        .scrollable(true)
+                        .image_source(move |uri| {
+                            let s = uri.as_ref();
+                            match (s.contains("://") || s.starts_with("data:"), &dir) {
+                                (false, Some(d)) => d.join(s).into(),
+                                _ => uri.clone().into(),
+                            }
+                        })
+                        .on_link_click(move |url, _, window, cx| {
+                            let url = url.as_ref();
+                            if url.starts_with("http://") || url.starts_with("https://") {
+                                cx.open_url(url);
+                            } else if let (Some(d), false) = (&md_dir, url.contains("://")) {
+                                let rel = url.split('#').next().unwrap_or("");
+                                if is_markdown(std::path::Path::new(rel)) {
+                                    let p = d.join(rel);
+                                    view.update(cx, |this, cx| this.open_file(p, window, cx));
+                                }
+                            }
+                        }),
                 )
                 .into_any_element()
         } else {
