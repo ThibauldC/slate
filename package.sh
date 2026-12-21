@@ -5,8 +5,9 @@ cd "$(dirname "$0")"
 cargo build --release --target-dir target
 
 app="target/release/Slate.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/slate "$app/Contents/MacOS/slate"
+cp assets/Slate.icns "$app/Contents/Resources/Slate.icns"
 cat > "$app/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -20,6 +21,7 @@ cat > "$app/Contents/Info.plist" <<'EOF'
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>slate</string>
+  <key>CFBundleIconFile</key><string>Slate.icns</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
