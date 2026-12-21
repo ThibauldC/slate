@@ -17,6 +17,9 @@ Light/dark follows macOS at launch; toggle with ⌘⇧L, the Slate menu or the s
 UI and editor use the bundled OpenMono Nerd font (`assets/fonts`, SIL OFL).
 Binary: `target/release/slate`.
 
+## Package for macOS
+Run `./package.sh` to build `target/release/Slate.app` and `target/release/Slate.dmg`. Drag the app into Applications, open it, then right-click its Dock icon and choose Options → Keep in Dock. The app is unsigned and has a generic icon.
+
 ## Test locally with a release build
 ```
 cargo build --release
