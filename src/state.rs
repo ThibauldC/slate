@@ -34,6 +34,11 @@ pub fn language_for(path: &Path) -> &'static str {
     }
 }
 
+/// Markdown files can switch to a rendered preview.
+pub fn is_markdown(path: &Path) -> bool {
+    language_for(path) == "markdown"
+}
+
 /// Tab to activate after closing `closed`, given the active tab before and the count after.
 /// Closing the active tab moves to its right neighbour, else the new last tab.
 pub fn after_close(active: Option<usize>, closed: usize, remaining: usize) -> Option<usize> {
@@ -232,6 +237,14 @@ mod tests {
         assert_eq!(l("src/main.rs"), "rust");
         assert_eq!(l("/r/my.dir/Makefile"), "text");
         assert_eq!(l("notes.unknown"), "text");
+    }
+
+    #[test]
+    fn markdown_detection() {
+        assert!(is_markdown(Path::new("README.MD")));
+        assert!(is_markdown(Path::new("a/b.markdown")));
+        assert!(!is_markdown(Path::new("a.rs")));
+        assert!(!is_markdown(Path::new("md")));
     }
 
     #[test]

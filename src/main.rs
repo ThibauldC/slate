@@ -13,12 +13,13 @@ use gpui_kit::component::{
     resizable::{h_resizable, resizable_panel},
     status_bar::StatusBar,
     tab::{Tab, TabBar},
+    text::TextView,
     tree::{TreeEvent, TreeItem, TreeState, tree},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use state::{Generation, Node, Tree, after_close, language_for};
+use state::{Generation, Node, Tree, after_close, is_markdown, language_for};
 use std::path::PathBuf;
 
 actions!(
@@ -30,7 +31,8 @@ actions!(
         Save,
         CloseTab,
         NextTab,
-        PrevTab
+        PrevTab,
+        TogglePreview
     ]
 );
 
@@ -69,6 +71,8 @@ struct OpenFile {
     /// Edits since open; a save clears `dirty` only if no typing happened during it.
     edits: u64,
     saving: bool,
+    /// Show rendered markdown instead of the editor; the buffer is untouched.
+    preview: bool,
     _sub: Subscription,
 }
 
@@ -345,6 +349,7 @@ impl Workspace {
             dirty: false,
             edits: 0,
             saving: false,
+            preview: false,
             _sub,
         });
         self.activate(self.tabs.len() - 1, window, cx);
@@ -395,6 +400,21 @@ impl Workspace {
                 }
             }),
         );
+    }
+
+    /// Flip Edit/Preview on the active markdown tab.
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.and_then(|ix| self.tabs.get_mut(ix)) else {
+            return;
+        };
+        if !is_markdown(&tab.path) {
+            return;
+        }
+        tab.preview = !tab.preview;
+        if !tab.preview {
+            tab.editor.update(cx, |e, cx| e.focus(window, cx));
+        }
+        cx.notify();
     }
 
     /// Write the buffer to its file off the UI thread. Typing during the write keeps it dirty.
@@ -629,6 +649,21 @@ impl Workspace {
                         .when(t.dirty, |h| {
                             h.child(div().text_color(cx.theme().warning).child("●"))
                         })
+                        .when(is_markdown(&t.path), |h| {
+                            h.child(
+                                Button::new(("preview-tab", ix))
+                                    .icon(IconName::Eye)
+                                    .xsmall()
+                                    .ghost()
+                                    .selected(t.preview)
+                                    .tooltip("Toggle Preview (⌘⇧V)")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.activate(ix, window, cx);
+                                        this.toggle_preview(window, cx)
+                                    })),
+                            )
+                        })
                         .child(close),
                 )
         });
@@ -653,24 +688,40 @@ impl Workspace {
                     .whitespace_nowrap()
                     .child(rel),
             )
-            .right(
+            .right(if is_markdown(&current.path) {
+                format!("{} · MD", if current.preview { "PREVIEW" } else { "EDIT" })
+            } else {
                 current
                     .path
                     .extension()
                     .map(|e| e.to_string_lossy().to_uppercase())
-                    .unwrap_or_else(|| "TEXT".into()),
-            );
+                    .unwrap_or_else(|| "TEXT".into())
+            });
+        let body = if current.preview {
+            let text = current.editor.read(cx).value();
+            div()
+                .id("md-scroll")
+                .flex_1()
+                .min_h_0()
+                .p_4()
+                .child(
+                    TextView::markdown(("md-preview", self.active.unwrap_or(0)), text)
+                        .scrollable(true),
+                )
+                .into_any_element()
+        } else {
+            Editor::new(&current.editor)
+                .bordered(false)
+                .p_0()
+                .h(relative(1.))
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_size(cx.theme().mono_font_size)
+                .into_any_element()
+        };
         v_flex()
             .size_full()
             .child(bar)
-            .child(
-                Editor::new(&current.editor)
-                    .bordered(false)
-                    .p_0()
-                    .h(relative(1.))
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_size(cx.theme().mono_font_size),
-            )
+            .child(body)
             .child(status)
             .into_any_element()
     }
@@ -699,6 +750,9 @@ impl Render for Workspace {
                 this.close_tab(ix, window, cx);
             }
         }));
+        col = col.on_action(
+            cx.listener(|this, _: &TogglePreview, window, cx| this.toggle_preview(window, cx)),
+        );
         col = col.on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)));
         col =
             col.on_action(cx.listener(|this, _: &PrevTab, window, cx| this.cycle(-1, window, cx)));
@@ -817,6 +871,7 @@ fn main() {
             KeyBinding::new("ctrl-tab", NextTab, None),
             KeyBinding::new("ctrl-shift-tab", PrevTab, None),
             KeyBinding::new("cmd-shift-l", ToggleTheme, None),
+            KeyBinding::new("cmd-shift-v", TogglePreview, None),
         ]);
         cx.set_menus([Menu::new("Slate").items([
             MenuItem::action("Open Folder…", OpenFolder),
@@ -824,6 +879,7 @@ fn main() {
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Next Tab", NextTab),
             MenuItem::action("Previous Tab", PrevTab),
+            MenuItem::action("Toggle Markdown Preview", TogglePreview),
             MenuItem::action("Toggle Light/Dark", ToggleTheme),
             MenuItem::separator(),
             MenuItem::action("Quit Slate", Quit),
