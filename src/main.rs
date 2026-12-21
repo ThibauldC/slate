@@ -77,6 +77,7 @@ struct OpenFile {
 }
 
 struct Workspace {
+    focus: FocusHandle,
     root: Option<PathBuf>,
     model: Tree,
     tree_state: Entity<TreeState>,
@@ -108,6 +109,7 @@ impl Workspace {
             }
         })];
         let mut this = Self {
+            focus: cx.focus_handle(),
             root: None,
             model: Tree::default(),
             tree_state,
@@ -752,6 +754,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = v_flex()
+            .track_focus(&self.focus)
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground);
@@ -919,6 +922,8 @@ fn main() {
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
             let view = cx.new(|cx| Workspace::new(root_arg, cx));
+            let focus = view.read(cx).focus.clone();
+            window.focus(&focus, cx);
             let weak = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 // Close only when clean, or after the user confirms discarding.
