@@ -12,6 +12,7 @@ cargo run --release                         # then Open Folder (⌘O or sidebar 
 ```
 Files open in tabs: ⌘W closes, ⌘⇧] / ⌘⇧[ or Ctrl-Tab switch.
 ⌘S saves the active tab to disk (atomic replace, permissions kept). No autosave.
+A file changed by another process reloads in its tab within about a second. Tabs with unsaved edits are left alone, and ⌘S there overwrites the external change.
 ⌘⇧V (Slate menu, or the eye on the tab) toggles Edit/Preview on `.md`/`.markdown` tabs; the preview shows unsaved text and never writes.
 Light/dark follows macOS at launch; toggle with ⌘⇧L, the Slate menu or the sidebar button.
 UI and editor use the bundled OpenMono Nerd font (`assets/fonts`, SIL OFL).
@@ -58,3 +59,4 @@ Measure with Activity Monitor (memory, CPU after 30 s idle) and `ls -l target/re
 11. Open `.sql`, `.yml`, `.rs` and `.txt` files: the first three are highlighted, `.txt` is plain. Type an unclosed `'` in SQL: colours update live; ⌘Z restores them. Toggle ⌘⇧L: highlight colours switch too.
 12. Compare `find . -type f -exec shasum -a 256 {} +` before and after: only files you saved changed.
 13. Open a `.md` file, type, ⌘⇧V: preview shows the unsaved text, status bar `PREVIEW · MD`. Switch tabs and back: mode kept per tab. `.sql` tabs have no eye and ignore ⌘⇧V. Click an `https` link (browser) and a relative `.md` link (opens a tab); relative images render. Run `shasum -a 256 -c /tmp/before.sha`: nothing written.
+14. Open a file, change it from a terminal (`echo "select 3" > …`): the tab updates within about a second and stays "saved". Type in the tab, change the file again: your edits stay.

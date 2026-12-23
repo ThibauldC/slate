@@ -3,6 +3,7 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +49,20 @@ pub fn read_text(path: &Path) -> Result<String, String> {
         .and_then(|mut f| f.read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
     decode(bytes)
+}
+
+/// Modification time and size: a cheap sign that a file changed.
+pub type Stamp = (SystemTime, u64);
+
+/// The file's text and new stamp if its stamp differs from `seen`. `None` if unchanged or unreadable.
+pub fn read_if_changed(path: &Path, seen: Option<Stamp>) -> Option<(Stamp, String)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    // Stamped before reading, so a write during the read is caught by the next check.
+    let stamp = (meta.modified().ok()?, meta.len());
+    if seen == Some(stamp) {
+        return None;
+    }
+    Some((stamp, read_text(path).ok()?))
 }
 
 /// Replace a regular file's contents atomically: write a sibling temp file with the same
@@ -132,6 +147,21 @@ mod tests {
         assert!(read_text(&d.join("bad")).is_err());
         assert!(read_text(&d.join("missing")).is_err());
         assert!(read_text(&d).is_err());
+    }
+
+    #[test]
+    fn read_if_changed_reports_each_change_once() {
+        let d = tmp("changed");
+        let f = d.join("m.sql");
+        fs::write(&f, "old").unwrap();
+        let (stamp, text) = read_if_changed(&f, None).unwrap();
+        assert_eq!(text, "old");
+        assert!(read_if_changed(&f, Some(stamp)).is_none());
+        fs::write(&f, "newer").unwrap();
+        let (stamp, text) = read_if_changed(&f, Some(stamp)).unwrap();
+        assert_eq!(text, "newer");
+        fs::remove_file(&f).unwrap();
+        assert!(read_if_changed(&f, Some(stamp)).is_none()); // deleted: keep the buffer
     }
 
     #[test]

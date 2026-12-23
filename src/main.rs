@@ -8,7 +8,7 @@ use gpui_kit::component::{
     ActiveTheme, IconName, Selectable as _, Sizable, Theme, ThemeMode,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Editor, EditorState, InputEvent},
+    input::{Editor, EditorState, InputEvent, RopeExt as _},
     list::ListItem,
     resizable::{h_resizable, resizable_panel},
     status_bar::StatusBar,
@@ -20,7 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use state::{Generation, Node, Tree, after_close, is_markdown, language_for};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 actions!(
     slate,
@@ -72,6 +72,8 @@ struct OpenFile {
     /// Edits since open; a save clears `dirty` only if no typing happened during it.
     edits: u64,
     saving: bool,
+    /// File state last compared with the buffer; `None` until the first check.
+    stamp: Option<fs::Stamp>,
     /// Show rendered markdown instead of the editor; the buffer is untouched.
     preview: bool,
     _sub: Subscription,
@@ -352,10 +354,59 @@ impl Workspace {
             dirty: false,
             edits: 0,
             saving: false,
+            stamp: None,
             preview: false,
             _sub,
         });
         self.activate(self.tabs.len() - 1, window, cx);
+    }
+
+    /// Every second, reload unmodified tabs whose file was changed by another process.
+    fn watch_files(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(open) = this.update(cx, |this, _| {
+                    this.tabs
+                        .iter()
+                        .filter(|t| !t.dirty && !t.saving)
+                        .map(|t| (t.path.clone(), t.stamp, t.edits))
+                        .collect::<Vec<_>>()
+                }) else {
+                    return;
+                };
+                let changed = cx
+                    .background_executor()
+                    .spawn(async move {
+                        open.into_iter()
+                            .filter_map(|(path, seen, edits)| {
+                                let (stamp, text) = fs::read_if_changed(&path, seen)?;
+                                Some((path, edits, stamp, text))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                if changed.is_empty() {
+                    continue;
+                }
+                this.update_in(cx, |this, window, cx| {
+                    for (path, edits, stamp, text) in changed {
+                        // Skip tabs closed or typed in during the read.
+                        if let Some(t) = this
+                            .tabs
+                            .iter_mut()
+                            .find(|t| t.path == path && t.edits == edits && !t.saving)
+                        {
+                            t.stamp = Some(stamp);
+                            reload(&t.editor, text, window, cx);
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -837,6 +888,20 @@ impl Render for Workspace {
     }
 }
 
+/// Show new file contents, keeping cursor and scroll. Undo restarts from the new text.
+fn reload(editor: &Entity<EditorState>, text: String, window: &mut Window, cx: &mut App) {
+    editor.update(cx, |e, cx| {
+        if e.value().as_ref() == text {
+            return;
+        }
+        let (pos, scroll) = (e.cursor_position(), e.scroll_offset());
+        e.set_value(text, window, cx); // emits no Change, so the tab stays unmodified
+        let offset = e.text().position_to_offset(&pos);
+        e.set_selected_range(offset..offset, cx); // unlike set_cursor_position, does not take focus
+        e.set_scroll_offset(scroll, cx);
+    });
+}
+
 /// Switch mode, then re-apply fonts and Slate's palette over the base theme.
 fn apply_theme(mode: ThemeMode, cx: &mut App) {
     Theme::change(mode, None, cx);
@@ -954,6 +1019,7 @@ fn main() {
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
             let view = cx.new(|cx| Workspace::new(root_arg, cx));
+            view.update(cx, |this, cx| this.watch_files(window, cx));
             let focus = view.read(cx).focus.clone();
             window.focus(&focus, cx);
             let weak = view.downgrade();
