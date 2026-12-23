@@ -27,7 +27,7 @@ cat > "$app/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 plutil -lint "$app/Contents/Info.plist"
-hdiutil create -volname Slate -srcfolder "$app" -ov -format UDZO target/release/Slate.dmg
+diskutil image create from --volumeName Slate --format UDZO "$app" target/release/Slate.dmg
 
 echo "Created $app and target/release/Slate.dmg"
 echo "Drag Slate.app to Applications, then keep it in the Dock."
