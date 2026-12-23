@@ -1,0 +1,5 @@
+#!/bin/sh
+# usage: slate [file|folder]
+path=$(realpath "${1:-.}") || exit 1
+# -n: macOS drops --args if Slate is already running.
+exec open -na Slate --args "$path"

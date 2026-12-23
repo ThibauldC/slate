@@ -8,6 +8,7 @@ macOS on Apple Silicon, Rust stable (tested 1.100.1). The build succeeded withou
 ## Run
 ```
 cargo run --release -- "/path/to/my repo"   # folder argument
+cargo run --release -- path/to/file.json    # file argument: opens it, sidebar shows its folder
 cargo run --release                         # then Open Folder (⌘O or sidebar button)
 ```
 Files open in tabs: ⌘W closes, ⌘⇧] / ⌘⇧[ or Ctrl-Tab switch.
@@ -20,6 +21,15 @@ Binary: `target/release/slate`.
 
 ## Package for macOS
 Run `./package.sh` to build `target/release/Slate.app` and `target/release/Slate.dmg`. Drag the app into Applications, open it, then right-click its Dock icon and choose Options → Keep in Dock. The app is unsigned.
+
+## `slate` command
+With Slate.app in Applications, link the launcher into a directory on your `PATH`:
+```
+ln -s "$PWD/bin/slate" ~/.local/bin/slate
+slate .              # folder
+slate manifest.json  # file
+```
+Each call opens a new Slate instance.
 
 ## Test locally with a release build
 ```

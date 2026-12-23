@@ -97,7 +97,7 @@ struct Workspace {
 type Then = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 impl Workspace {
-    fn new(root_arg: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+    fn new(path_arg: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree_state = cx.new(|cx| TreeState::new(cx));
         let _subs = vec![cx.subscribe(&tree_state, |this, _, ev: &TreeEvent, cx| {
             let (id, expand) = match ev {
@@ -125,8 +125,16 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             _subs,
         };
-        if let Some(p) = root_arg {
-            this.set_root(p, cx);
+        if let Some(p) = path_arg {
+            // A file argument shows its parent folder, with the file open.
+            match p.parent().filter(|_| p.is_file()) {
+                Some(dir) => {
+                    let p = std::path::absolute(&p).unwrap_or_else(|_| p.clone());
+                    let dir = p.parent().unwrap_or(dir).to_path_buf();
+                    this.set_root(dir, Some(p), window, cx);
+                }
+                None => this.set_root(p, None, window, cx),
+            }
         }
         this
     }
@@ -202,21 +210,28 @@ impl Workspace {
         .detach();
     }
 
-    fn switch_root(&mut self, path: PathBuf, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_root(path, cx);
+    fn switch_root(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_root(path, None, window, cx);
     }
 
     /// Validate by listing the root off-thread; only a successful, current result replaces the workspace.
-    fn set_root(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    /// `open` is a file to open once the root has loaded (loading clears the tabs).
+    fn set_root(
+        &mut self,
+        path: PathBuf,
+        open: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let path = std::path::absolute(&path).unwrap_or(path);
         let g = self.root_gen.bump();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
             let listing = cx
                 .background_executor()
                 .spawn(async move { fs::list_dir(&p) })
                 .await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 if !this.root_gen.is_current(g) {
                     return;
                 }
@@ -232,6 +247,9 @@ impl Workspace {
                         this.active = None;
                         this.notice = None;
                         this.refresh_tree(cx);
+                        if let Some(file) = open {
+                            this.open_file(file, window, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -957,7 +975,7 @@ fn apply_theme(mode: ThemeMode, cx: &mut App) {
 }
 
 fn main() {
-    let root_arg = std::env::args_os().nth(1).map(PathBuf::from);
+    let path_arg = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
         // Bundled so the app looks the same without the font installed.
@@ -1018,7 +1036,7 @@ fn main() {
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
-            let view = cx.new(|cx| Workspace::new(root_arg, cx));
+            let view = cx.new(|cx| Workspace::new(path_arg, window, cx));
             view.update(cx, |this, cx| this.watch_files(window, cx));
             let focus = view.read(cx).focus.clone();
             window.focus(&focus, cx);
