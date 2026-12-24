@@ -1,0 +1,488 @@
+/// Everything Slate remembers, and how each message changes it. Files are written only by `.Save`.
+/// Needs from the outside world (clipboard, dialogs, browser) are queued in `asks` for `main`.
+namespace slate
+
+pub const FONT_PT: f32 = 13.0
+pub const LINE_H: f32 = 20.0
+pub const TREE_ROW_H: f32 = 24.0
+pub const HEAD_H: f32 = 38.0
+pub const STATUS_H: f32 = 26.0
+pub const STRIP_H: f32 = 36.0
+pub const PAGE_PAD: f32 = 28.0
+const SIDEBAR_MIN: f32 = 160.0
+const SIDEBAR_MAX: f32 = 600.0
+
+/// One open file. Each tab owns its buffer, so undo history and scroll survive switching.
+pub struct Tab {
+    pub path: str
+    pub buf: Buffer
+    pub dirty: bool = false
+    /// The file as last read or saved; a different stamp means another program changed it.
+    pub stamp: Option<Stamp>
+    pub scroll_y: f32 = 0.0
+    pub scroll_x: f32 = 0.0
+    /// Show rendered Markdown instead of the text, which is left untouched.
+    pub preview: bool = false
+    pub page: Vec<Row> = []
+    pub page_y: f32 = 0.0
+}
+
+/// Work that waits for the user to agree to lose unsaved edits.
+pub enum Pending {
+    CloseTab { path: str }
+    OpenRoot { path: str }
+    Quit
+}
+
+pub enum Ask {
+    Copy { text: str }
+    Paste
+    PickFolder
+    OpenUrl { url: str }
+}
+
+/// An uploaded preview image. A `.none()` id marks one that could not be loaded.
+pub struct Picture { pub path: str, pub id: ui.ImageId, pub w: f32, pub h: f32 }
+
+pub struct Slate {
+    /// Empty until a folder is open.
+    pub root: str = ""
+    pub tree: Tree = Tree {}
+    pub tabs: Vec<Tab> = []
+    pub active: Option<u64> = .None
+    pub notice: str = ""
+    pub pending: Option<Pending> = .None
+    pub find: Option<str> = .None
+    /// Text being composed by a dead key or input method, not yet in the buffer.
+    pub composing: str = ""
+    pub light: bool = false
+    pub win_w: f32 = 1200.0
+    pub win_h: f32 = 750.0
+    pub sidebar_w: f32 = 260.0
+    pub tree_y: f32 = 0.0
+    /// Width of one character cell at `FONT_PT`.
+    pub cell_w: f32 = 7.8
+    pub selecting: bool = false
+    pub asks: Vec<Ask> = []
+    pub pictures: Vec<Picture> = []
+}
+
+pub enum Msg {
+    Resized { w: f32, h: f32 }
+    Tick
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Text { text: str }
+    Compose { text: str }
+    Press { line: u64, col: u64, clicks: u32, extend: bool }
+    DragTo { line: u64, col: u64 }
+    Release
+    Wheel { dx: f32, dy: f32 }
+    TreeWheel { dy: f32 }
+    TreeClick { node: u64 }
+    Sidebar { w: f32 }
+    Tab { ix: u64 }
+    CloseTab { ix: u64 }
+    CloseActive
+    Cycle { back: bool }
+    PreviewTab { ix: u64 }
+    TogglePreview
+    ToggleTheme
+    OpenFolder
+    OpenRoot { path: str }
+    Link { url: str }
+    Save
+    FormatOrFind
+    FindSet { text: str }
+    FindNext { back: bool }
+    FindClose
+    Confirm
+    Cancel
+    Quit
+}
+
+pub fn editor_id() -> ui.Id { ui.key("root").child("body").child("main").child("editor") }
+pub fn find_id() -> ui.Id { ui.key("root").child("body").child("main").child("find").child("query") }
+
+/// Tab to activate after closing `closed`: the right neighbour, else the new last tab.
+pub fn after_close(active: Option<u64>, closed: u64, remaining: u64) -> Option<u64> {
+    let .Some(a) = active else { return .None }
+    if remaining == 0 { return .None }
+    .Some(if a > closed { a - 1 } else if a == closed { std.num.min(closed, remaining - 1) } else { a })
+}
+
+pub fn Slate.any_dirty(s: Slate) -> bool { s.tabs.any { t => t.dirty } }
+
+/// `path` relative to the open folder.
+pub fn Slate.shown(s: Slate, path: str) -> str {
+    if !s.root.is_empty() && path.starts_with(s.root) && path.len() > s.root.len() + 1 {
+        path[s.root.len() + 1..].clone()
+    } else { path.clone() }
+}
+
+pub fn Slate.editor_h(s: Slate) -> f32 {
+    let strips = (if s.notice.is_empty() { 0.0 } else { STRIP_H }) + (if s.find is .Some(_) { STRIP_H } else { 0.0 })
+    ui.nonneg_f32(s.win_h - HEAD_H - STATUS_H - strips)
+}
+
+pub fn Slate.tree_h(s: Slate) -> f32 { ui.nonneg_f32(s.win_h - HEAD_H - STATUS_H) }
+
+/// Cells taken by the line numbers and the space around them.
+pub fn gutter_cells(lines: u64) -> u64 {
+    let digits: u64 = 1
+    let n = lines
+    while n >= 10 { n /= 10; digits += 1 }
+    std.num.max(digits, 3) + 3
+}
+
+pub fn Slate.text_cols(s: Slate, t: Tab) -> u64 {
+    let cells = ui.nonneg_f32((s.win_w - s.sidebar_w) / s.cell_w).to_u64()
+    let gutter = gutter_cells(t.buf.line_count()) + 2
+    if cells > gutter + 1 { cells - gutter } else { 1 }
+}
+
+priv fn clamp(x: f32, max: f32) -> f32 { if !(x > 0.0) || !(max > 0.0) { 0.0 } else if x > max { max } else { x } }
+
+pub fn Slate.row_h(s: Slate, r: Row) -> f32 {
+    if r.kind is .Image { path } {
+        for p in s.pictures { if p.path == path && p.h > 0.0 { return s.picture_size(p).h + 8.0 } }
+    }
+    LINE_H * heading_scale(r.level) + (if r.level > 0 { 6.0 } else { 2.0 })
+}
+
+pub fn Slate.page_w(s: Slate) -> f32 { ui.nonneg_f32(std.num.min(s.win_w - s.sidebar_w - PAGE_PAD * 2.0, 860.0)) }
+
+/// A picture scaled down to fit the page.
+pub fn Slate.picture_size(s: Slate, p: Picture) -> ui.Size {
+    let w = std.num.min(p.w, s.page_w())
+    ui.Size { w, h: p.h * w / p.w }
+}
+
+priv fn page_h(s: Slate, t: Tab) -> f32 {
+    let h = PAGE_PAD * 2.0
+    for r in t.page { h += s.row_h(r) }
+    h
+}
+
+/// How far down a tab can scroll.
+pub fn Slate.max_scroll(s: Slate, t: Tab) -> f32 {
+    let content = if t.preview { page_h(s, t) } else { t.buf.line_count().to_f32() * LINE_H + LINE_H * 2.0 }
+    ui.nonneg_f32(content - s.editor_h())
+}
+
+priv fn max_tree_scroll(s: Slate) -> f32 { ui.nonneg_f32(s.tree.visible().len().to_f32() * TREE_ROW_H + 16.0 - s.tree_h()) }
+
+/// Scrolls just enough to show the caret.
+priv fn reveal(mut s: Slate) {
+    let .Some(ix) = s.active else { return }
+    let h = s.editor_h()
+    let cols = s.text_cols(s.tabs[ix]).to_f32()
+    let cell = s.cell_w
+    let line = s.tabs[ix].buf.line_of(s.tabs[ix].buf.caret).to_f32() * LINE_H
+    let x = s.tabs[ix].buf.col_of(s.tabs[ix].buf.caret).to_f32() * cell
+    let y = s.tabs[ix].scroll_y
+    if line < y { y = line } else if line + LINE_H * 2.0 > y + h { y = line + LINE_H * 2.0 - h }
+    s.tabs[ix].scroll_y = clamp(y, s.max_scroll(s.tabs[ix]))
+    let sx = s.tabs[ix].scroll_x
+    if x < sx { sx = x - cell * 4.0 } else if x > sx + (cols - 2.0) * cell { sx = x - (cols - 6.0) * cell }
+    s.tabs[ix].scroll_x = ui.nonneg_f32(sx)
+}
+
+/// Lays the previews out again, after their text, their pictures or the width changed.
+pub fn Slate.refresh_pages(mut s: Slate) {
+    let cols = (s.page_w() / s.cell_w).to_u64()
+    for i in 0..s.tabs.len() {
+        if !s.tabs[i].preview { continue }
+        s.tabs[i].page = preview_rows(s.tabs[i].buf.text, cols, dir_of(s.tabs[i].path))
+        s.tabs[i].page_y = clamp(s.tabs[i].page_y, s.max_scroll(s.tabs[i]))
+    }
+}
+
+priv fn activate(mut s: Slate, ix: u64, mut cmds: ui.Cmds<Msg>) {
+    if ix >= s.tabs.len() { return }
+    s.active = .Some(ix)
+    s.notice = ""
+    s.composing = ""
+    s.selecting = false
+    cmds.focus(editor_id())
+}
+
+pub fn Slate.open_file(mut s: Slate, path: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    if s.tabs.find_index({ t => t.path == path }) is .Some(ix) { activate(mut s, ix, mut cmds); return }
+    // Stamped before reading, so a write during the read is caught by the next tick.
+    let stamp = stamp_of(path)
+    let text = try { read_text(path)? } catch {
+        FileError { why } => { s.notice = "Cannot open ${s.shown(path)}: $why"; return }
+    }
+    s.tabs.push(Tab { path: path.clone(), buf: Buffer.new(move text, language_for(path)), stamp })
+    activate(mut s, s.tabs.len() - 1, mut cmds)
+}
+
+/// Replaces the workspace once `path` has been listed; on failure everything stays as it was.
+pub fn Slate.open_root(mut s: Slate, path: str) needs { std.sys.Fs } {
+    let entries = try { list_dir(path)? } catch {
+        FileError { why } => { s.notice = "Cannot open folder $path: $why"; return }
+    }
+    s.root = path.clone()
+    s.tree = Tree.new(entries)
+    s.tree_y = 0.0
+    s.tabs.clear()
+    s.active = .None
+    s.notice = ""
+    s.find = .None
+}
+
+/// Opens what the command line named: a folder, or a file inside its folder.
+pub fn Slate.open_argument(mut s: Slate, path: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let is_file = try { std.sys.Fs.lstat(path)?.kind is .File } catch { std.sys.IoError { .. } => false }
+    if !is_file { s.open_root(path); return }
+    s.open_root(dir_of(path))
+    s.open_file(path, mut cmds)
+}
+
+priv fn drop_tab(mut s: Slate, path: str, mut cmds: ui.Cmds<Msg>) {
+    let .Some(ix) = s.tabs.find_index({ t => t.path == path }) else { return }
+    let _ = s.tabs.try_remove(ix)
+    s.active = after_close(s.active, ix, s.tabs.len())
+    if s.active is .Some(next) { activate(mut s, next, mut cmds) } else { s.find = .None }
+}
+
+priv fn run_pending(mut s: Slate, move what: Pending, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    match move what {
+        .CloseTab { path } => drop_tab(mut s, path, mut cmds)
+        .OpenRoot { path } => s.open_root(path)
+        .Quit => cmds.quit()
+    }
+}
+
+/// Runs `what` now, or once the user agrees to discard edits when it would lose some.
+priv fn guard(mut s: Slate, loses_edits: bool, move what: Pending, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    if !loses_edits { run_pending(mut s, move what, mut cmds); return }
+    if s.pending is .None { s.pending = .Some(move what) }
+}
+
+priv fn close_tab(mut s: Slate, ix: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    if ix >= s.tabs.len() { return }
+    guard(mut s, s.tabs[ix].dirty, .CloseTab { path: s.tabs[ix].path.clone() }, mut cmds)
+}
+
+priv fn save(mut s: Slate) needs { std.sys.Fs } {
+    let .Some(ix) = s.active else { return }
+    let path = s.tabs[ix].path.clone()
+    try {
+        save_text(path, s.tabs[ix].buf.text)?
+        s.tabs[ix].stamp = stamp_of(path)
+        s.tabs[ix].dirty = false
+        s.notice = ""
+    } catch { FileError { why } => s.notice = "Cannot save ${s.shown(path)}: $why" }
+}
+
+/// Reloads unmodified tabs whose file another program changed. Unsaved edits are never replaced.
+priv fn watch(mut s: Slate) needs { std.sys.Fs } {
+    let changed = false
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].dirty { continue }
+        let now = stamp_of(s.tabs[i].path)
+        // A deleted or unreadable file keeps its last text.
+        if now is .None || now == s.tabs[i].stamp { continue }
+        let text = try { read_text(s.tabs[i].path)? } catch { FileError { .. } => continue }
+        s.tabs[i].stamp = now
+        s.tabs[i].buf.reload(move text)
+        s.tabs[i].scroll_y = clamp(s.tabs[i].scroll_y, s.max_scroll(s.tabs[i]))
+        changed = true
+    }
+    if changed { s.refresh_pages() }
+}
+
+priv fn toggle_folder(mut s: Slate, node: u64) needs { std.sys.Fs } {
+    if !s.tree.toggle(node) { return }
+    let path = s.tree.nodes[node].path.clone()
+    try {
+        s.tree.set_children(node, list_dir(path)?)
+        s.notice = ""
+    } catch {
+        FileError { why } => {
+            s.tree.fail_open(node)
+            s.notice = "Cannot read ${s.shown(path)}: $why"
+        }
+    }
+}
+
+/// Pretty-prints JSON or YAML as one undoable edit; other files open the find bar.
+priv fn format_or_find(mut s: Slate, mut cmds: ui.Cmds<Msg>) {
+    let .Some(ix) = s.active else { return }
+    if s.tabs[ix].preview { return }
+    match format_text(s.tabs[ix].path, s.tabs[ix].buf.text) {
+        .None => {
+            let picked = s.tabs[ix].buf.selected()
+            if !picked.is_empty() && !picked.contains("\n") { s.find = .Some(move picked) }
+            else if s.find is .None { s.find = .Some("") }
+            cmds.focus(find_id())
+        }
+        .Some(.Err(why)) => { s.notice = "Cannot format ${s.shown(s.tabs[ix].path)}: $why" }
+        .Some(.Ok(pretty)) => {
+            s.notice = ""
+            let line = s.tabs[ix].buf.line_of(s.tabs[ix].buf.caret)
+            let col = s.tabs[ix].buf.col_of(s.tabs[ix].buf.caret)
+            if s.tabs[ix].buf.replace(0, s.tabs[ix].buf.text.len(), pretty, .None) {
+                s.tabs[ix].buf.go(s.tabs[ix].buf.at_col(line, col), false)
+                s.tabs[ix].dirty = true
+            }
+            reveal(mut s)
+        }
+    }
+}
+
+/// Whether the editor acts on this key; anything else is left to the window's shortcuts.
+pub fn takes_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if !(ui.edit_key(key, mods) is .Pass) { return true }
+    if mods.ctrl { return false }
+    if key is .Up | .Down { return !mods.opt }
+    !mods.cmd && (key is .Tab | .Enter | .Space | .PageUp | .PageDown)
+}
+
+/// Applies an editing key. True when the text changed.
+priv fn edit(mut b: Buffer, mut asks: Vec<Ask>, key: ui.KeyIn, mods: ui.Mods, page: i64) -> bool {
+    match ui.edit_key(key, mods) {
+        .Move { unit, right, extend } => { b.move_by(unit, right, extend); return false }
+        .Delete { unit, right } => return b.erase(unit, right)
+        .SelectAll => { b.select_all(); return false }
+        .Copy | .Cut => {
+            let text = b.selected()
+            if text.is_empty() { return false }
+            asks.push(.Copy { text: move text })
+            return key is .Char { ch: 'x' } && b.insert("")
+        }
+        .Paste => { asks.push(.Paste); return false }
+        .Undo => return b.undo()
+        .Redo => return b.redo()
+        .Pass => {}
+    }
+    match key {
+        .Up => { if mods.cmd { b.go(0, mods.shift) } else { b.move_lines(-1, mods.shift) }; false }
+        .Down => { if mods.cmd { b.go(b.text.len(), mods.shift) } else { b.move_lines(1, mods.shift) }; false }
+        .PageUp => { b.move_lines(0 - page, mods.shift); false }
+        .PageDown => { b.move_lines(page, mods.shift); false }
+        .Enter => b.newline()
+        .Tab => b.indent(mods.shift)
+        .Space => b.insert(" ")
+        _ => false
+    }
+}
+
+priv fn typed(mut s: Slate, text: str) {
+    let .Some(ix) = s.active else { return }
+    if s.tabs[ix].preview || text.is_empty() { return }
+    if s.tabs[ix].buf.insert(text) { s.tabs[ix].dirty = true }
+    reveal(mut s)
+}
+
+priv fn set_preview(mut s: Slate, ix: u64, mut cmds: ui.Cmds<Msg>) {
+    if ix >= s.tabs.len() || !is_markdown(s.tabs[ix].path) { return }
+    activate(mut s, ix, mut cmds)
+    s.tabs[ix].preview = !s.tabs[ix].preview
+    s.find = .None
+    s.refresh_pages()
+}
+
+priv fn follow(mut s: Slate, url: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    if url.contains("://") || url.starts_with("mailto:") {
+        s.asks.push(.OpenUrl { url: url.clone() })
+        return
+    }
+    let .Some(ix) = s.active else { return }
+    let file = url[..url.find("#") ?? url.len()].clone()
+    if is_markdown(file) { s.open_file(std.path.normalize(std.path.join(dir_of(s.tabs[ix].path), file)), mut cmds) }
+}
+
+pub fn update(mut s: Slate, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    match move msg {
+        .Resized { w, h } => {
+            s.win_w = w
+            s.win_h = h
+            s.tree_y = clamp(s.tree_y, max_tree_scroll(s))
+            s.refresh_pages()
+        }
+        .Tick => watch(mut s)
+        .Key { key, mods } => {
+            let .Some(ix) = s.active else { return }
+            let page = std.num.max((s.editor_h() / LINE_H).to_i64() - 2, 1)
+            if s.tabs[ix].preview {
+                let by = match key { .Down => LINE_H * 2.0, .Up => LINE_H * -2.0, .PageDown | .Space => page.to_f32() * LINE_H, .PageUp => page.to_f32() * LINE_H * -1.0, _ => 0.0 }
+                s.tabs[ix].page_y = clamp(s.tabs[ix].page_y + by, s.max_scroll(s.tabs[ix]))
+                return
+            }
+            if edit(mut s.tabs[ix].buf, mut s.asks, key, mods, page) { s.tabs[ix].dirty = true }
+            reveal(mut s)
+        }
+        .Text { text } => { s.composing = ""; typed(mut s, text) }
+        .Compose { text } => { s.composing = move text }
+        .Press { line, col, clicks, extend } => {
+            let .Some(ix) = s.active else { return }
+            let at = s.tabs[ix].buf.at_col(line, col)
+            s.selecting = clicks < 2
+            if clicks >= 3 { s.tabs[ix].buf.select_line(s.tabs[ix].buf.line_of(at)) }
+            else if clicks == 2 { s.tabs[ix].buf.select_word(at) }
+            else { s.tabs[ix].buf.go(at, extend) }
+            reveal(mut s)
+        }
+        .DragTo { line, col } => {
+            let .Some(ix) = s.active else { return }
+            s.tabs[ix].buf.go(s.tabs[ix].buf.at_col(line, col), true)
+            reveal(mut s)
+        }
+        .Release => { s.selecting = false }
+        .Wheel { dx, dy } => {
+            let .Some(ix) = s.active else { return }
+            let max = s.max_scroll(s.tabs[ix])
+            if s.tabs[ix].preview { s.tabs[ix].page_y = clamp(s.tabs[ix].page_y + dy, max); return }
+            s.tabs[ix].scroll_y = clamp(s.tabs[ix].scroll_y + dy, max)
+            if dx != 0.0 {
+                let widest: u64 = 0
+                for l in 0..s.tabs[ix].buf.line_count() {
+                    widest = std.num.max(widest, s.tabs[ix].buf.line_end(l) - s.tabs[ix].buf.starts[l])
+                }
+                let room = (widest + 4).to_f32() - s.text_cols(s.tabs[ix]).to_f32()
+                s.tabs[ix].scroll_x = clamp(s.tabs[ix].scroll_x + dx, room * s.cell_w)
+            }
+        }
+        .TreeWheel { dy } => { s.tree_y = clamp(s.tree_y + dy, max_tree_scroll(s)) }
+        .TreeClick { node } => {
+            if node >= s.tree.nodes.len() { return }
+            if s.tree.nodes[node].is_dir { toggle_folder(mut s, node) } else { s.open_file(s.tree.nodes[node].path.clone(), mut cmds) }
+            s.tree_y = clamp(s.tree_y, max_tree_scroll(s))
+        }
+        .Sidebar { w } => {
+            s.sidebar_w = std.num.clamp(w, SIDEBAR_MIN, std.num.max(SIDEBAR_MIN, std.num.min(SIDEBAR_MAX, s.win_w - 240.0)))
+            s.refresh_pages()
+        }
+        .Tab { ix } => activate(mut s, ix, mut cmds)
+        .CloseTab { ix } => close_tab(mut s, ix, mut cmds)
+        .CloseActive => { if s.active is .Some(ix) { close_tab(mut s, ix, mut cmds) } }
+        .Cycle { back } => {
+            let n = s.tabs.len()
+            if s.active is .Some(ix) && n > 0 { activate(mut s, (ix + (if back { n - 1 } else { 1 })) % n, mut cmds) }
+        }
+        .PreviewTab { ix } => set_preview(mut s, ix, mut cmds)
+        .TogglePreview => { if s.active is .Some(ix) { set_preview(mut s, ix, mut cmds) } }
+        .ToggleTheme => { s.light = !s.light }
+        .OpenFolder => s.asks.push(.PickFolder)
+        .OpenRoot { path } => guard(mut s, s.any_dirty(), .OpenRoot { path: move path }, mut cmds)
+        .Link { url } => follow(mut s, url, mut cmds)
+        .Save => save(mut s)
+        .FormatOrFind => format_or_find(mut s, mut cmds)
+        .FindSet { text } => { s.find = .Some(move text) }
+        .FindNext { back } => {
+            let .Some(ix) = s.active else { return }
+            let query = s.find ?? ""
+            let _ = s.tabs[ix].buf.find(query, back)
+            reveal(mut s)
+        }
+        .FindClose => { s.find = .None; cmds.focus(editor_id()) }
+        .Confirm => {
+            let what = std.mem.replace(mut s.pending, .None)
+            if move what is .Some(p) { run_pending(mut s, move p, mut cmds) }
+        }
+        .Cancel => { s.pending = .None; cmds.focus(editor_id()) }
+        .Quit => guard(mut s, s.any_dirty(), .Quit, mut cmds)
+    }
+}
