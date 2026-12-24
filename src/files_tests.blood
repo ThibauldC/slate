@@ -1,0 +1,62 @@
+namespace slate
+
+priv fn names(xs: Vec<Entry>) -> str {
+    let out = ""
+    for x in xs { out.push(x.name); out.push(" ") }
+    out
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+test "list_dir sorts folders first, then names, one level deep, without symlinks" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("slate-list")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = std.r#test.TempDir.path(t)
+        for f in ["b.sql", "A.sql", ".hidden"] { put("$d/$f", "x")? }
+        std.sys.Fs.make_dir_all("$d/zdir")?
+        std.sys.Fs.make_dir_all("$d/models/deep")?
+        std.sys.Fs.symlink("$d/b.sql", "$d/link.sql")?
+        assert names(list_dir(d)?) == "models zdir .hidden A.sql b.sql "
+        assert (try list_dir("$d/nope")).is_err()
+    }
+}
+
+test "read_text takes UTF-8 and rejects binary, invalid, missing and folders" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("slate-read")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = std.r#test.TempDir.path(t)
+        put("$d/ok", "select 1 -- é")?
+        put("$d/empty", "")?
+        std.sys.Fs.write("$d/nul", b"a\x00b")?
+        std.sys.Fs.write("$d/bad", b"\xff\xfea")?
+        assert read_text("$d/ok")? == "select 1 -- é"
+        assert read_text("$d/empty")? == ""
+        assert (try read_text("$d/nul")).is_err()
+        assert (try read_text("$d/bad")).is_err()
+        assert (try read_text("$d/missing")).is_err()
+        assert (try read_text(d)).is_err()
+    }
+}
+
+test "save_text replaces contents, keeps the mode, leaves no temp file and never creates" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("slate-save")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = std.r#test.TempDir.path(t)
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$d/m.sql"), .CreateNew, 0x1a0)?
+        std.sys.Fs.close(move fd)?
+        let before = std.sys.Fs.lstat("$d/m.sql")?.mode
+        save_text("$d/m.sql", "a longer first version")?
+        save_text("$d/m.sql", "new é")?
+        assert read_text("$d/m.sql")? == "new é"
+        assert std.sys.Fs.lstat("$d/m.sql")?.mode == before
+        assert list_dir(d)?.len() == 1
+        assert (try save_text("$d/missing", "x")).is_err()
+        assert !std.sys.Fs.exists("$d/missing")?
+        assert (try save_text(d, "x")).is_err()
+    }
+}

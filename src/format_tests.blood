@@ -1,0 +1,48 @@
+namespace slate
+
+priv fn fmt(path: str, text: str) -> str {
+    match format_text(path, text) {
+        .Some(.Ok(s)) => s.clone()
+        .Some(.Err(e)) => "error: $e"
+        .None => "no formatter"
+    }
+}
+
+test "languages come from the extension, whatever its case" {
+    assert language_for("/r/models/orders.SQL") == "sql"
+    assert language_for("dbt_project.yml") == "yaml"
+    assert language_for("/r/my.dir/Makefile") == "text"
+    assert is_markdown("README.MD") && is_markdown("a/b.markdown")
+    assert !is_markdown("a.rs") && !is_markdown("md")
+}
+
+test "JSON is indented with its key order kept" {
+    assert fmt("a.json", "{\"b\":1,\"a\":[1,2]}") == "{\n  \"b\": 1,\n  \"a\": [\n    1,\n    2\n  ]\n}\n"
+    assert fmt("a.json", "{oops").starts_with("error:")
+    assert fmt("a.sql", "select 1") == "no formatter"
+}
+
+test "YAML is re-indented" {
+    assert fmt("a.yml", "a:   1\nb:\n    - x\n") == "a: 1\nb:\n  - x\n"
+    assert fmt("a.yml", "a:\n      -   n: 1\n          m:   2\n      -   n: 3\n") == "a:\n  - n: 1\n    m: 2\n  - n: 3\n"
+    assert fmt("a.yml", "a: [1\n").starts_with("error:")
+}
+
+test "YAML formatting keeps comments and block text" {
+    let src = "# top\nmodels:\n    # about orders\n    - name:  orders   # inline\n      sql: |\n          select 1\n            from t\n\n          # not a comment\n      tests: []\n"
+    let want = "# top\nmodels:\n  # about orders\n  - name: orders   # inline\n    sql: |\n      select 1\n        from t\n\n      # not a comment\n    tests: []\n"
+    assert fmt("a.yml", src) == want
+    assert fmt("a.yml", want) == want
+}
+
+test "YAML formatting never changes what a document means" {
+    for src in [
+        "a: \"x:   y\"\n", "a: 'it''s:  b'\n", "a: b:c\n", "- - 1\n  - 2\n- 3\n", "a: >-\n   folded\n   text\nb: 1\n",
+        "a: |2\n    two extra\n", "a:\n- 1\n- 2\n", "? k\n: v\n", "a: {b:  1, c:   2}\n", "a: b\n   c\n   d\n",
+        "- |\n   x\n- y\n", "---\na: 1\n---\nb:   2\n", "\"q: r\":   1\n",
+    ] {
+        let out = fmt("a.yml", src)
+        if out.starts_with("error:") { continue }
+        assert yaml.parse_all(out)?.to_events() == yaml.parse_all(src)?.to_events()
+    }
+}

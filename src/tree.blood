@@ -1,0 +1,64 @@
+/// The project tree as one flat list in display order. A folder's descendants follow it at a
+/// greater depth, so hiding a branch is skipping a run and paths are never rebuilt from labels.
+namespace slate
+
+pub struct Node {
+    pub name: str
+    pub path: str
+    pub is_dir: bool
+    pub depth: u64
+    pub expanded: bool = false
+    pub loaded: bool = false
+}
+
+pub struct Tree { pub nodes: Vec<Node> = [] }
+
+priv fn nodes_at(entries: Vec<Entry>, depth: u64) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for e in entries {
+        out.push(Node { name: e.name.clone(), path: e.path.clone(), is_dir: e.is_dir, depth })
+    }
+    out
+}
+
+pub fn Tree.new(entries: Vec<Entry>) -> Tree { Tree { nodes: nodes_at(entries, 0) } }
+
+/// One past the last descendant of node `i`.
+priv fn branch_end(t: Tree, i: u64) -> u64 {
+    let j = i + 1
+    while j < t.nodes.len() && t.nodes[j].depth > t.nodes[i].depth { j += 1 }
+    j
+}
+
+/// Indexes of the nodes whose ancestors are all expanded.
+pub fn Tree.visible(t: Tree) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < t.nodes.len() {
+        out.push(i)
+        i = if t.nodes[i].is_dir && !t.nodes[i].expanded { branch_end(t, i) } else { i + 1 }
+    }
+    out
+}
+
+/// Flips folder `i`. True when it was opened for the first time and its children must be read.
+pub fn Tree.toggle(mut t: Tree, i: u64) -> bool {
+    if i >= t.nodes.len() || !t.nodes[i].is_dir { return false }
+    t.nodes[i].expanded = !t.nodes[i].expanded
+    t.nodes[i].expanded && !t.nodes[i].loaded
+}
+
+pub fn Tree.set_children(mut t: Tree, i: u64, entries: Vec<Entry>) {
+    t.nodes[i].loaded = true
+    let kids = nodes_at(entries, t.nodes[i].depth + 1)
+    let old = std.mem.replace(mut t.nodes, [])
+    let at: u64 = 0
+    for n in move old {
+        t.nodes.push(move n)
+        if at == i { t.nodes.append_move(std.mem.take(mut kids)) }
+        at += 1
+    }
+}
+
+/// A failed read leaves the folder closed, so the next click tries again.
+pub fn Tree.fail_open(mut t: Tree, i: u64) { t.nodes[i].expanded = false }

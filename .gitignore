@@ -1,0 +1,5 @@
+.blood/
+.DS_Store
+build/
+/slate
+*.o

@@ -1,0 +1,2 @@
+namespace slate
+pub fn main() -> u8 { 0 }

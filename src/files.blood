@@ -1,0 +1,102 @@
+/// Filesystem helpers. Only `save_text` writes, and only on an explicit save.
+namespace slate
+
+pub struct Entry {
+    pub name: str
+    pub path: str
+    pub is_dir: bool
+}
+
+/// A file Slate cannot show or save, with the reason to print.
+pub struct FileError { pub why: str }
+
+pub fn io_text(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "no such file or folder"
+        .Denied => "permission denied"
+        .Exists => "already exists"
+        .NotDir => "not a folder"
+        .IsDir => "is a folder"
+        .Other { code } => "system error $code"
+        _ => "cannot be read or written"
+    }
+}
+
+priv fn entry_order(a: Entry, b: Entry) -> Ordering {
+    if a.is_dir != b.is_dir { return if a.is_dir { .Less } else { .Greater } }
+    let by_name = std.text.cmp(std.text.lower(a.name), std.text.lower(b.name))
+    if by_name is .Equal { std.text.cmp(a.name, b.name) } else { by_name }
+}
+
+/// One folder level: directories first, then case-insensitive names. Skips symlinks and special files.
+pub fn list_dir(dir: str) -> Vec<Entry> needs { std.sys.Fs } fails { FileError } {
+    let found = try { std.sys.Fs.list(dir)? } catch { e => fail FileError { why: io_text(e) } }
+    let out: Vec<Entry> = []
+    for e in found {
+        if e.kind is .File | .Dir {
+            out.push(Entry { name: e.name.clone(), path: std.path.join(dir, e.name), is_dir: e.kind is .Dir })
+        }
+    }
+    out.sort_by { a, b => entry_order(a, b) }
+    out
+}
+
+/// Decodes a regular file as UTF-8. NUL bytes and invalid UTF-8 are unsupported.
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { FileError } {
+    let bytes = try {
+        if !(std.sys.Fs.lstat(path)?.kind is .File) { fail FileError { why: "not a regular file" } }
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind, path } => fail FileError { why: io_text(std.sys.IoError { kind, path }) }
+        FileError { why } => fail FileError { why }
+    }
+    if bytes.contains(0) { fail FileError { why: "binary file (contains NUL bytes)" } }
+    try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => fail FileError { why: "not valid UTF-8" } }
+}
+
+/// Modification time and size: a cheap sign that a file changed.
+@derive(Copy, Eq)
+pub struct Stamp {
+    pub modified_ns: i64
+    pub len: u64
+}
+
+pub fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.lstat(path)?
+        Option<Stamp>.Some(Stamp { modified_ns: st.modified.ns, len: st.len })
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn write_over(tmp: str, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // The copy carries the original's permission bits; its contents are then replaced.
+    let _ = std.sys.Fs.copy_file_with(path, tmp, std.sys.CopyOptions {})?
+    {
+        let fd = std.sys.Fs.open(tmp, .Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    std.sys.Fs.rename(tmp, path)?
+}
+
+/// Replaces a regular file atomically through a sibling temp file, keeping its permissions.
+/// A failed save leaves the original intact, and a missing file is never created.
+pub fn save_text(path: str, text: str) needs { std.sys.Fs } fails { FileError } {
+    let tmp = std.path.join(dir_of(path), ".${name_of(path)}.slate-save")
+    try {
+        if !(std.sys.Fs.lstat(path)?.kind is .File) { fail FileError { why: "not a regular file" } }
+        write_over(tmp, path, text)?
+    } catch {
+        FileError { why } => fail FileError { why }
+        std.sys.IoError { kind, path: at } => {
+            // Best effort: the temp file may never have been created.
+            let _ = try std.sys.Fs.remove(tmp)
+            fail FileError { why: io_text(std.sys.IoError { kind, path: at }) }
+        }
+    }
+}
+
+pub fn name_of(path: str) -> str { std.path.file_name(path) ?? path.clone() }
+pub fn dir_of(path: str) -> str { std.path.parent(path) ?? "/" }
+pub fn ext_of(path: str) -> str { std.text.ascii_lower_str(std.path.extension(path) ?? "") }
