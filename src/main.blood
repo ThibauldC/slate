@@ -44,6 +44,7 @@ pub fn shell(s: Slate, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
             initial_size: ui.app.Size.new(1200.0, 750.0), min: .Some(ui.app.Size.new(560.0, 360.0))
             // ⌘W closes a tab, so the window's own Close moves to ⌘⇧W.
             tabbed: true, close: .Ask
+            toolbar: .Unified {}
         }
         theme: if s.light { .Light } else { .Dark }
         capacity: 4096

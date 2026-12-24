@@ -5,11 +5,12 @@ namespace slate
 pub const FONT_PT: f32 = 13.0
 pub const LINE_H: f32 = 20.0
 pub const TREE_ROW_H: f32 = 24.0
-pub const HEAD_H: f32 = 38.0
+/// The height of a unified macOS title bar, so the window buttons centre in it.
+pub const HEAD_H: f32 = 52.0
 pub const STATUS_H: f32 = 26.0
 pub const STRIP_H: f32 = 36.0
 pub const PAGE_PAD: f32 = 28.0
-const SIDEBAR_MIN: f32 = 160.0
+const SIDEBAR_MIN: f32 = 200.0
 const SIDEBAR_MAX: f32 = 600.0
 
 /// One open file. Each tab owns its buffer, so undo history and scroll survive switching.

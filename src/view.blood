@@ -100,7 +100,8 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
 priv fn sidebar(s: Slate, p: Palette, mut v: ui.View<Msg>) {
     let side = v.style(ui.Style { bg: .Some(p.side), clip_children: true })
     v.col("side", ui.Box { w: .Fixed(s.sidebar_w), h: .Fill, style: side }) { mut v =>
-        v.row("head", ui.Box { h: .Fixed(HEAD_H), align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(HEAD_H), align: .Center, gap: 6.0, pad: ui.Insets { left: 84.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            // The left padding clears the window buttons, which macOS draws over the content.
             drop(mut v, "mark", 16.0, p.blood, p.on_blood)
             let title = if s.root.is_empty() { "NO FOLDER" } else { std.text.upper(name_of(s.root)) }
             let st = ink(mut v, p.muted, 11.0, BOLD)
