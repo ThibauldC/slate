@@ -1,0 +1,47 @@
+namespace slate
+
+/// The tone of each `probe` in `line`, lexing `before` first. Checks the spans tile the line.
+priv fn tones(language: str, before: Vec<str>, line: str, probes: Vec<str>) -> Vec<syntax.Tone> fails { NotFound } {
+    let lx = lexer_for(language)
+    let spans: Vec<syntax.Span> = []
+    for b in before { lx.line(b, mut spans) }
+    lx.line(line, mut spans)
+    let at: u64 = 0
+    for s in spans {
+        assert s.start == at && s.end > s.start && line.is_char_boundary(s.end)
+        at = s.end
+    }
+    assert at == line.len()
+    let out: Vec<syntax.Tone> = []
+    for p in probes {
+        let i = line.find(p)?
+        for s in spans { if s.start <= i && i < s.end { out.push(s.tone) } }
+    }
+    out
+}
+
+test "YAML keys, strings, comments, numbers and block text" {
+    assert tones("yaml", [], "  - name: \"é\"  # hi", ["name", "\"é", "# hi"])? == [.Property, .StringLit, .Comment]
+    assert tones("yaml", [], "n: 42", ["42"])? == [.Number]
+    assert tones("yaml", ["sql: |"], "  a: 1", ["a"])? == [.StringLit]
+    assert tones("yaml", ["sql: |", "  x"], "b: 1", ["b"])? == [.Property]
+}
+
+test "TOML tables, keys and multi-line strings" {
+    assert tones("toml", [], "[deps]", ["deps"])? == [.Type]
+    assert tones("toml", [], "a = true # c", ["a", "true", "#"])? == [.Property, .Constant, .Comment]
+    assert tones("toml", ["s = \"\"\""], "x = 1", ["x"])? == [.StringLit]
+    assert tones("toml", ["s = \"\"\"", "\"\"\""], "x = 1", ["x"])? == [.Property]
+}
+
+test "Markdown headings, code and links" {
+    assert tones("markdown", [], "# Title", ["Title"])? == [.Keyword]
+    assert tones("markdown", [], "see `x` and [é](u) **b", ["`x", "[é", "**"])? == [.StringLit, .Function, .Plain]
+    assert tones("markdown", ["```"], "# no", ["no"])? == [.StringLit]
+    assert tones("markdown", ["```", "```"], "# yes", ["yes"])? == [.Keyword]
+}
+
+test "an SQL string left open colours the next line" {
+    assert tones("sql", [], "select 1", ["select", "1"])? == [.Keyword, .Number]
+    assert tones("sql", ["select 'a"], "b' from t", ["b", "from"])? == [.StringLit, .Keyword]
+}

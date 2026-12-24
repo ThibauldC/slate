@@ -1,0 +1,210 @@
+/// Draws every screen through the real renderer, off screen. Set SLATE_SHOTS=folder to keep PNGs.
+namespace slate
+
+const SAMPLE: str = r#"-- revenue per customer, é漢 included
+with orders as (
+	select id, customer_id, amount * 1.21 as total
+	from {{ ref('stg_orders') }}
+	where status != 'returned' and amount > 100
+)
+select customer_id, sum(total) as revenue
+from orders
+group by 1
+"#
+
+const NOTES: str = r#"# Slate
+A **small** editor with *teeth*, see [the site](https://example.com) and `main.blood`.
+
+## Features
+- tabs and undo
+- a preview
+  1. nested
+- [x] done
+
+> Quoted text, dripping.
+
+| key | does |
+|-----|------|
+| ⌘S  | save |
+
+```
+let x = 1
+```
+![no such picture](nope.png)
+"#
+
+priv fn frame(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Slate, name: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    let _ = send(mut s, .Tick)
+    r.invalidate_all()
+    for _ in 0..3u64 {
+        r.wake_now()
+        assert r.next(mut s, { s, mut sh => shell(s, mut sh) }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update(mut s, move m, mut c) })
+    }
+    let dir = std.sys.Env.var("SLATE_SHOTS") ?? ""
+    if !dir.is_empty() {
+        let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.screenshot("$dir/$name.png") } }
+    }
+}
+
+test "every screen draws" {
+    provide { ui.WindowHost, std.sys.Host } {
+        if ui.host_capabilities().is_empty() { return }
+        let t = std.r#test.TempDir.with_prefix("slate-view")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = std.r#test.TempDir.path(t)
+        std.sys.Fs.make_dir_all("$d/models/staging")?
+        put("$d/models/orders.sql", SAMPLE)?
+        put("$d/models/schema.yml", "version: 2\nmodels:\n  # revenue\n  - name: orders\n    description: |\n      One row per customer.\n    tests: [unique, not_null]\n")?
+        put("$d/README.md", NOTES)?
+        put("$d/Cargo.toml", "[package]\nname = \"x\" # hi\n")?
+        put("$d/main.blood", "pub fn main() -> u8 { 0 }\n")?
+        put("$d/data.json", "{\"a\": [1, true, null]}")?
+
+        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+        defer r.close()
+        r.set_fonts(fonts("assets/fonts"))
+        let s = Slate { cell_w: FONT_PT * CELL_EM }
+        frame(mut r, mut s, "1-empty")
+        s.open_root(d)
+        let _ = send(mut s, .TreeClick { node: 0 })
+        open(mut s, "$d/README.md")
+        open(mut s, "$d/models/schema.yml")
+        open(mut s, "$d/models/orders.sql")
+        s.tabs[2].buf.go(62, false)
+        s.tabs[2].buf.go(130, true)
+        s.tabs[2].dirty = true
+        frame(mut r, mut s, "2-editor")
+        s.find = .Some("orders")
+        s.notice = "Cannot open logo.png: binary file (contains NUL bytes)"
+        s.tabs[2].buf.go(70, false)
+        frame(mut r, mut s, "3-find")
+        s.find = .None
+        let _ = send(mut s, .Quit)
+        frame(mut r, mut s, "4-prompt")
+        let _ = send(mut s, .Cancel)
+        let _ = send(mut s, .Tab { ix: 0 })
+        let _ = send(mut s, .TogglePreview)
+        frame(mut r, mut s, "5-preview")
+        let _ = send(mut s, .ToggleTheme)
+        let _ = send(mut s, .Tab { ix: 1 })
+        frame(mut r, mut s, "6-light")
+        // Scrolled sideways past tabs and wide characters, where runs are cut.
+        let _ = send(mut s, .Tab { ix: 2 })
+        s.tabs[2].scroll_x = 7.0 * s.cell_w
+        frame(mut r, mut s, "7-sideways")
+    }
+}
+
+/// Posts one host event, then runs the turns that deliver and redraw it.
+priv fn post(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Slate, kind: u32, mods: u32, a: i32, b: i32) needs { ui.WindowHost, std.sys.Fs } {
+    let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.post_event(kind, mods, a, b) } }
+    for _ in 0..2u64 {
+        r.wake_now()
+        let _ = r.next(mut s, { s, mut sh => shell(s, mut sh) }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update(mut s, move m, mut c) })
+    }
+}
+
+priv fn click(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Slate, x: i32, y: i32) needs { ui.WindowHost, std.sys.Fs } {
+    post(mut r, mut s, ui.engine.EV_MOVE, 0, x * 16, y * 16)
+    post(mut r, mut s, ui.engine.EV_DOWN, 0, x * 16, y * 16)
+    post(mut r, mut s, ui.engine.EV_UP, 0, x * 16, y * 16)
+}
+
+priv fn type_text(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Slate, text: str) needs { ui.WindowHost, std.sys.Fs } {
+    for i in 0..text.len() { post(mut r, mut s, ui.engine.EV_TEXT, 0, 0, text.byte(i).to_i32()) }
+}
+
+test "clicks, typing and shortcuts reach the workspace through the window" {
+    provide { ui.WindowHost, std.sys.Host } {
+        if ui.host_capabilities().is_empty() { return }
+        let t = std.r#test.TempDir.with_prefix("slate-input")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = std.r#test.TempDir.path(t)
+        put("$d/a.sql", "select 1\nselect 2\n")?
+        put("$d/b.md", "[a](b.md)")?
+        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+        defer r.close()
+        r.set_fonts(fonts("assets/fonts"))
+        let s = Slate { cell_w: FONT_PT * CELL_EM }
+        s.open_root(d)
+        frame(mut r, mut s, "input")
+        let key = ui.engine.EV_KEY
+        let cmd: u32 = 1
+
+        // Open a.sql from the tree and type straight away: opening gives it the keyboard.
+        click(mut r, mut s, 100, 50)
+        assert s.tabs.len() == 1 && s.active == .Some(0)
+        type_text(mut r, mut s, "hi")
+        post(mut r, mut s, key, 0, ui.engine.HOST_KEY_SPACE, 0)
+        assert s.tabs[0].buf.text == "hi select 1\nselect 2\n"
+        post(mut r, mut s, key, cmd, 'z', 0)
+        post(mut r, mut s, key, cmd, 'z', 0)
+        assert s.tabs[0].buf.text == "select 1\nselect 2\n"
+
+        // Clicking the third character of line 2 puts the caret there; shift-arrow selects.
+        let x = 264 + ((gutter_cells(3) + 2).to_f32() * s.cell_w).to_i32() + 1
+        click(mut r, mut s, x, 38 + 30)
+        assert s.tabs[0].buf.caret == 11
+        post(mut r, mut s, key, 2, ui.engine.HOST_KEY_RIGHT, 0)
+        assert s.tabs[0].buf.selected() == "l"
+        post(mut r, mut s, key, 0, ui.engine.HOST_KEY_BACKSPACE, 0)
+        post(mut r, mut s, key, 0, ui.engine.HOST_KEY_ENTER, 0)
+        assert s.tabs[0].buf.text == "select 1\nse\nect 2\n"
+
+        // Dragging selects.
+        post(mut r, mut s, ui.engine.EV_DOWN, 0, x * 16, 48 * 16)
+        post(mut r, mut s, ui.engine.EV_MOVE, 0, (x + 24) * 16, 48 * 16)
+        post(mut r, mut s, ui.engine.EV_UP, 0, (x + 24) * 16, 48 * 16)
+        assert s.tabs[0].buf.selected() == "lec"
+
+        // ⌘S writes the file.
+        post(mut r, mut s, key, cmd, 's', 0)
+        assert !s.tabs[0].dirty && read_text("$d/a.sql")? == "select 1\nse\nect 2\n"
+
+        // ⌘F takes the keyboard for the query; Return finds; Escape gives it back to the text.
+        post(mut r, mut s, key, 0, ui.engine.HOST_KEY_LEFT, 0)
+        post(mut r, mut s, key, cmd, 'f', 0)
+        type_text(mut r, mut s, "ect 2")
+        assert s.find == .Some("ect 2")
+        post(mut r, mut s, key, 0, ui.engine.HOST_KEY_ENTER, 0)
+        assert s.tabs[0].buf.selected() == "ect 2"
+        post(mut r, mut s, key, 0, ui.engine.HOST_KEY_ESCAPE, 0)
+        type_text(mut r, mut s, "x")
+        assert s.find is .None && s.tabs[0].buf.text == "select 1\nse\nx\n"
+
+        // ⌘W asks. The prompt blocks typing, Escape keeps the tab, Discard drops it.
+        post(mut r, mut s, key, cmd, 'w', 0)
+        assert s.pending is .Some(_)
+        type_text(mut r, mut s, "zz")
+        assert s.tabs[0].buf.text == "select 1\nse\nx\n"
+        post(mut r, mut s, key, 0, ui.engine.HOST_KEY_ESCAPE, 0)
+        assert s.pending is .None && s.tabs.len() == 1
+        type_text(mut r, mut s, "y")
+        assert s.tabs[0].buf.text == "select 1\nse\nxy\n"
+        post(mut r, mut s, key, cmd, 'w', 0)
+        post(mut r, mut s, key, 0, ui.engine.HOST_KEY_ENTER, 0)
+        assert s.pending is .None && s.tabs.len() == 1
+
+        // Preview, a link inside it, tab switching and the theme.
+        click(mut r, mut s, 100, 74)
+        post(mut r, mut s, key, cmd | 2, 'v', 0)
+        assert s.tabs[1].preview
+        click(mut r, mut s, 264 + 28 + 4, 38 + 28 + 10)
+        assert s.active == .Some(1) && s.tabs.len() == 2
+        post(mut r, mut s, key, 8, ui.engine.HOST_KEY_TAB, 0)
+        assert s.active == .Some(0)
+        post(mut r, mut s, key, cmd | 2, 'l', 0)
+        assert s.light
+
+        // Dragging the divider resizes the sidebar.
+        post(mut r, mut s, ui.engine.EV_MOVE, 0, 262 * 16, 300 * 16)
+        post(mut r, mut s, ui.engine.EV_DOWN, 0, 262 * 16, 300 * 16)
+        post(mut r, mut s, ui.engine.EV_MOVE, 0, 322 * 16, 300 * 16)
+        post(mut r, mut s, ui.engine.EV_UP, 0, 322 * 16, 300 * 16)
+        assert s.sidebar_w == 320.0
+
+        // The close button's path: a modified tab stops it.
+        post(mut r, mut s, ui.engine.EV_QUIT, 0, 0, 0)
+        assert s.pending is .Some(.Quit)
+    }
+}

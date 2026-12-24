@@ -1,0 +1,174 @@
+/// Pretty-prints JSON and YAML. YAML is re-indented line by line rather than re-emitted, because
+/// `yaml.emit` drops comments; the result is refused unless it still parses to the same events.
+namespace slate
+
+/// Highlighting language for a file, by extension: a `syntax` name, or one of Slate's own lexers.
+pub fn language_for(path: str) -> str {
+    match ext_of(path) {
+        "yml" | "yaml" => "yaml"
+        "md" | "markdown" => "markdown"
+        "toml" => "toml"
+        "pyi" => "python"
+        "" => "text"
+        ext => ext
+    }
+}
+
+pub fn is_markdown(path: str) -> bool { language_for(path) == "markdown" }
+
+/// `.None` when the file type has no formatter.
+pub fn format_text(path: str, text: str) -> Option<Result<str, str>> {
+    match language_for(path) {
+        "json" | "jsonc" => .Some(format_json(text))
+        "yaml" => .Some(format_yaml(text))
+        _ => .None
+    }
+}
+
+// shortcut: strict JSON, so JSONC with comments is refused; needs a comment-aware printer if wanted.
+priv fn format_json(text: str) -> Result<str, str> {
+    try {
+        let out = std.json.format_pretty(text)?
+        out.push("\n")
+        Result<str, str>.Ok(out)
+    } catch { std.json.Bad { at, expected, .. } => .Err("expected $expected at byte $at") }
+}
+
+@derive(Copy)
+priv struct Level { old: u64, new: u64 }
+
+/// The new column for old column `col`, opening a level two deeper than its parent if needed.
+priv fn level_for(mut levels: Vec<Level>, col: u64) -> u64 {
+    while levels.len() > 1 && levels[levels.len() - 1].old > col { levels.truncate(levels.len() - 1) }
+    let top = levels[levels.len() - 1]
+    if top.old == col { return top.new }
+    levels.push(Level { old: col, new: top.new + 2 })
+    top.new + 2
+}
+
+/// Byte offset just past the `:` that ends a mapping key on this line, if there is one.
+priv fn key_end(line: str) -> Option<u64> {
+    let quote: u8 = 0
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if (c == '"' || c == '\'') && i == 0 {
+            quote = c
+        } else if c == '#' && i > 0 && line.byte(i - 1) == ' ' {
+            return .None
+        } else if c == ':' && (i + 1 == line.len() || line.byte(i + 1) == ' ') {
+            return .Some(i + 1)
+        }
+    }
+    .None
+}
+
+/// Whether a line's value opens a block scalar (`|`, `>-`, `|2`, with an optional comment).
+priv fn opens_block(line: str) -> bool {
+    let words = line.split(" ")
+    let i = words.len()
+    for k in 0..words.len() { if words[k].starts_with("#") && k > 0 { i = k; break } }
+    while i > 0 && words[i - 1].is_empty() { i -= 1 }
+    if i == 0 { return false }
+    let last = words[i - 1]
+    if !(last.starts_with("|") || last.starts_with(">")) { return false }
+    if i > 1 && !(words[i - 2].ends_with(":") || words[i - 2] == "-" || words[i - 2].starts_with("!")) { return false }
+    for k in 1..last.len() {
+        let c = last.byte(k)
+        if !(c == '-' || c == '+' || std.text.is_ascii_digit(c)) { return false }
+    }
+    true
+}
+
+priv fn indent_of(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == ' ' { n += 1 }
+    n
+}
+
+priv fn push_line(mut out: str, indent: u64, body: str) {
+    if !body.is_empty() {
+        out.push(std.text.repeat(" ", indent))
+        out.push(body)
+    }
+    out.push("\n")
+}
+
+priv fn reindent(text: str) -> str {
+    let out = ""
+    let levels: Vec<Level> = [Level { old: 0, new: 0 }]
+    // A comment lines up with the next real line, whose column is not known yet.
+    let comments: Vec<str> = []
+    // Inside a block scalar: its parent's old and new columns, then its own old column once seen.
+    let block: Option<Level> = .None
+    let block_old: Option<u64> = .None
+    for raw in text.lines() {
+        let line = raw.trim()
+        let col = indent_of(raw)
+        if block is .Some(parent) {
+            if line.is_empty() || col > parent.old {
+                let base = block_old ?? col
+                if !line.is_empty() && block_old is .None { block_old = .Some(col) }
+                // Spaces past the block's own indentation, and at the end of a line, are content.
+                let from = if col > base { base } else { col }
+                let extra = if line.is_empty() { "" } else { raw[from..] }
+                push_line(mut out, parent.new + 2, extra)
+                continue
+            }
+            block = .None
+            block_old = .None
+        }
+        if line.is_empty() || line.starts_with("#") {
+            comments.push(line.clone())
+            continue
+        }
+        let new = level_for(mut levels, col)
+        for c in comments { push_line(mut out, new, c) }
+        comments.clear()
+        let body = ""
+        let from: u64 = 0
+        let at = col
+        let parent = Level { old: col, new }
+        while line[from..].starts_with("- ") {
+            let skip = 1 + indent_of(line[from + 1..])
+            body.push("- ")
+            parent = Level { old: at, new: new + body.len() - 2 }
+            at += skip
+            from += skip
+            while levels.len() > 1 && levels[levels.len() - 1].old >= at { levels.truncate(levels.len() - 1) }
+            levels.push(Level { old: at, new: new + body.len() })
+        }
+        let rest = line[from..]
+        if opens_block(rest) {
+            block = .Some(if key_end(rest) is .Some(_) { Level { old: at, new: new + body.len() } } else { parent })
+        }
+        if key_end(rest) is .Some(end) && end < rest.len() {
+            body.push(rest[..end])
+            body.push(" ")
+            body.push(rest[end..].trim())
+        } else {
+            body.push(rest)
+        }
+        push_line(mut out, new, body)
+    }
+    for c in comments { push_line(mut out, 0, c) }
+    let end = out.len()
+    while end > 1 && out.byte(end - 1) == '\n' && out.byte(end - 2) == '\n' { end -= 1 }
+    out[..end].clone()
+}
+
+/// Everything but layout: proves no character, comments included, was lost.
+priv fn without_space(s: str) -> str { s.replace(" ", "").replace("\n", "").replace("\r", "").replace("\t", "") }
+
+priv fn format_yaml(text: str) -> Result<str, str> {
+    let before = try { yaml.parse_all(text)?.to_events() } catch {
+        yaml.Error { line, msg, .. } => return .Err("line $line: $msg")
+    }
+    let out = reindent(text)
+    let after = try { yaml.parse_all(out)?.to_events() } catch { yaml.Error { .. } => "" }
+    if after != before || without_space(out) != without_space(text) {
+        return .Err("this layout cannot be re-indented without changing its meaning")
+    }
+    .Ok(out)
+}

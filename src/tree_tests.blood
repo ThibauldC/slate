@@ -1,0 +1,36 @@
+namespace slate
+
+priv fn entry(path: str, is_dir: bool) -> Entry { Entry { name: name_of(path), path: path.clone(), is_dir } }
+
+test "a folder loads once and keeps its children when closed" {
+    let t = Tree.new([entry("/r/d", true), entry("/r/f", false)])
+    assert t.toggle(0)
+    t.set_children(0, [entry("/r/d/x", false)])
+    assert t.visible().len() == 3 && t.nodes[1].path == "/r/d/x" && t.nodes[1].depth == 1
+    assert !t.toggle(0)
+    assert t.visible().len() == 2
+    assert !t.toggle(0)
+    assert t.visible().len() == 3
+    assert !t.toggle(2)
+}
+
+test "a failed folder read can be retried" {
+    let t = Tree.new([entry("/r/d", true)])
+    assert t.toggle(0)
+    t.fail_open(0)
+    assert t.toggle(0)
+}
+
+test "closing an outer folder hides nested open folders; same names keep their own path" {
+    let t = Tree.new([entry("/r/a", true), entry("/r/b", true)])
+    let _ = t.toggle(1)
+    t.set_children(1, [entry("/r/b/m.sql", false)])
+    let _ = t.toggle(0)
+    t.set_children(0, [entry("/r/a/in", true), entry("/r/a/m.sql", false)])
+    let _ = t.toggle(1)
+    t.set_children(1, [entry("/r/a/in/deep", false)])
+    assert t.visible().len() == 6
+    assert t.nodes[3].path == "/r/a/m.sql" && t.nodes[5].path == "/r/b/m.sql"
+    let _ = t.toggle(0)
+    assert t.visible().len() == 3
+}

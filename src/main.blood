@@ -1,0 +1,153 @@
+/// Slate: a small code editor. Files are written only on an explicit save (⌘S).
+///
+///     slate [folder|file]
+namespace slate
+
+const MB: u64 = 1_048_576
+
+/// The bundled fonts: in the app's Resources, or in `assets` beside a development build.
+priv fn font_dir() -> str needs { std.sys.Fs, std.os.Libc } {
+    let exe = std.os.self_path() ?? ""
+    let here = dir_of(exe)
+    for dir in ["$here/../Resources/fonts", "$here/assets/fonts", "$here/../assets/fonts", "assets/fonts"] {
+        if std.sys.Fs.exists("$dir/OpenMonoNerd-Regular.ttf") ?? false { return dir.clone() }
+    }
+    ""
+}
+
+pub fn fonts(dir: str) -> ui.app.FontSet {
+    let out = ui.app.FontSet.new()
+    if dir.is_empty() {
+        // Same cell width to within a hundredth; only the icons are lost.
+        for face in [REGULAR, MEDIUM, BOLD] { out.add(face, "Menlo") }
+        return out
+    }
+    out.add(REGULAR, "$dir/OpenMonoNerd-Regular.ttf")
+    out.add(MEDIUM, "$dir/OpenMonoNerd-Medium.ttf")
+    out.add(BOLD, "$dir/OpenMonoNerd-SemiBold.ttf")
+    out
+}
+
+/// macOS answers "Dark" here, or fails when the system is light.
+priv fn system_is_light() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle"])
+    try { !std.sys.Process.run(cmd)?.stdout.contains("Dark") } catch {
+        std.sys.IoError { .. } => false
+        std.sys.Nonzero { .. } => true
+    }
+}
+
+pub fn shell(s: Slate, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let title = if s.root.is_empty() { "Slate" } else { "${name_of(s.root)} — Slate" }
+    sh.window_with(ui.app.MAIN, title, ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(1200.0, 750.0), min: .Some(ui.app.Size.new(560.0, 360.0))
+            // ⌘W closes a tab, so the window's own Close moves to ⌘⇧W.
+            tabbed: true, close: .Ask
+        }
+        theme: if s.light { .Light } else { .Dark }
+        capacity: 4096
+    })
+    sh.on_close(.Quit)
+    sh.on_change { info => .Resized { w: info.w, h: info.h } }
+}
+
+/// Loads preview images not seen before. Remote ones are never fetched.
+priv fn load_pictures(mut s: Slate, mut win: ui.Window) needs { std.sys.Fs, ui.WindowHost } {
+    let missing: Vec<str> = []
+    for t in s.tabs {
+        if !t.preview { continue }
+        for r in t.page {
+            if r.kind is .Image { path } && !s.pictures.any({ x => x.path == path }) && !missing.contains(path) { missing.push(path.clone()) }
+        }
+    }
+    if missing.is_empty() { return }
+    for path in missing {
+        let pic = Picture { path: path.clone(), id: ui.ImageId.none(), w: 1.0, h: 0.0 }
+        try {
+            let bytes = std.sys.Fs.read_regular_bounded(path, 32 * MB)?
+            let img = image.decode(bytes, image.Caps.default())?
+            pic.id = win.upload_image(img.pixels, img.w.to_u64(), img.h.to_u64())
+            pic.w = img.w.to_f32()
+            pic.h = img.h.to_f32()
+        } catch {
+            // Its alt text stays on the page instead.
+            std.sys.IoError { .. } => {}
+            _ => {}
+        }
+        s.pictures.push(move pic)
+    }
+    s.refresh_pages()
+}
+
+/// Where dead keys and input methods should compose, or inactive without an editor.
+priv fn ime_cursor(s: Slate) -> ui.ImeCursor {
+    let .Some(ix) = s.active else { return ui.ImeCursor.inactive() }
+    if s.tabs[ix].preview || s.find is .Some(_) || s.pending is .Some(_) { return ui.ImeCursor.inactive() }
+    let b = s.tabs[ix].buf.caret
+    let col = s.tabs[ix].buf.col_of(b) + gutter_cells(s.tabs[ix].buf.line_count())
+    let x = s.sidebar_w + 4.0 + col.to_f32() * s.cell_w - s.tabs[ix].scroll_x
+    let y = s.win_h - STATUS_H - s.editor_h() + s.tabs[ix].buf.line_of(b).to_f32() * LINE_H - s.tabs[ix].scroll_y
+    ui.ImeCursor.at(ui.Rect.new(x, y, 2.0, LINE_H), 0, 0)
+}
+
+priv fn pick_folder(from: str) -> Option<str> needs { ui.desktop.Host } {
+    let opts = ui.desktop.OpenFileOptions {
+        prompt: .Some("Open"), can_choose_files: false, can_choose_directories: true
+        directory: if from.is_empty() { .None } else { .Some(from.clone()) }
+    }
+    try {
+        let picked = ui.desktop.open_files(opts)?
+        if picked is .Some(paths) { paths.get_cloned(0) } else { Option<str>.None }
+    } catch { _ => .None }
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_fonts(fonts(font_dir()))
+    let s = Slate { cell_w: FONT_PT * CELL_EM, light: system_is_light() }
+    if args.len() > 0 {
+        let unsent = ui.Cmds.new<Msg>()
+        s.open_argument(std.path.resolve(args[0]) ?? args[0].clone(), mut unsent)
+    }
+    // Files are checked here, not by a timer in `shell`: every message redraws the window.
+    r.set_idle_wait_ms(1000)
+    let checked: u64 = 0
+    let focused = false
+    while r.next(mut s, { s, mut sh => shell(s, mut sh) }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update(mut s, move m, mut c) }) {
+        if !focused {
+            if !r.is_open(ui.app.MAIN) { return 2 }
+            focused = true
+            if s.active is .Some(ix) { let _ = r.send(mut s, ui.app.MAIN, .Tab { ix }) { mut s, move m, mut c => update(mut s, move m, mut c) } }
+        }
+        // Under a second, so a wait that ends slightly early still checks.
+        if r.now_ns() >= checked + 900_000_000 {
+            checked = r.now_ns()
+            if stale(s) { let _ = r.send(mut s, ui.app.MAIN, .Tick) { mut s, move m, mut c => update(mut s, move m, mut c) } }
+        }
+        let host = r.window_handle(ui.app.MAIN)
+        for ask in move std.mem.replace(mut s.asks, []) {
+            let reply: Option<Msg> = match move ask {
+                .Copy { text } => { let _ = ui.engine.host_clipboard_write(host, text); .None }
+                .Paste => match ui.engine.host_clipboard_read(host) { .Some(text) => .Some(Msg.Text { text: text.clone() }), .None => .None }
+                .PickFolder => match pick_folder(s.root) { .Some(path) => .Some(Msg.OpenRoot { path: path.clone() }), .None => .None }
+                .OpenUrl { url } => {
+                    try { ui.desktop.open_url(url)? } catch { _ => { s.notice = "Cannot open $url" } }
+                    .None
+                }
+            }
+            if move reply is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, move m) { mut s, move m, mut c => update(mut s, move m, mut c) } }
+        }
+        let cursor = ime_cursor(s)
+        let _ = r.with_window(ui.app.MAIN) { mut win =>
+            load_pictures(mut s, mut win)
+            if cursor.active == 1 { let _ = win.set_ime_cursor(cursor) }
+        }
+    }
+    if r.has_open_error(ui.app.MAIN) { 2 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host, std.os.Libc } { run(std.os.args()) }
+}

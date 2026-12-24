@@ -1,0 +1,177 @@
+namespace slate
+
+/// A workspace on an in-memory folder: /r/a.sql, /r/b.md, /r/c.json and /r/d/a.sql.
+priv fn opened() -> Slate needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/r/d")?
+    put("/r/a.sql", "select 1")?
+    put("/r/b.md", "# hi\n[c](c.json) [self](./b.md#x)")?
+    put("/r/c.json", "{\"b\":1}")?
+    put("/r/d/a.sql", "select 2")?
+    let s = Slate {}
+    s.open_root("/r")
+    s
+}
+
+/// Sends `msg`; true when it asked to quit.
+priv fn send(mut s: Slate, move msg: Msg) -> bool needs { std.sys.Fs } {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, move msg, mut cmds)
+    let quit = false
+    while cmds.pop() is .Some(e) { if e is .Quit { quit = true } }
+    quit
+}
+
+priv fn open(mut s: Slate, path: str) needs { std.sys.Fs } {
+    let cmds = ui.Cmds.new<Msg>()
+    s.open_file(path, mut cmds)
+}
+
+test "closing picks the right neighbour" {
+    assert after_close(.Some(1), 1, 2) == .Some(1)
+    assert after_close(.Some(2), 2, 2) == .Some(1)
+    assert after_close(.Some(2), 0, 2) == .Some(1)
+    assert after_close(.Some(0), 2, 2) == .Some(0)
+    assert after_close(.Some(0), 0, 0) == .None
+    assert after_close(.None, 0, 1) == .None
+}
+
+test "clicking the tree opens folders and files, and reuses an open tab" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        assert s.tree.nodes[0].name == "d"
+        let _ = send(mut s, .TreeClick { node: 0 })
+        assert s.tree.nodes[1].path == "/r/d/a.sql"
+        let _ = send(mut s, .TreeClick { node: 1 })
+        let _ = send(mut s, .TreeClick { node: 2 })
+        let _ = send(mut s, .TreeClick { node: 1 })
+        assert s.tabs.len() == 2 && s.active == .Some(0)
+        assert s.tabs[0].buf.text == "select 2" && s.tabs[1].buf.text == "select 1"
+    }
+}
+
+test "typing marks a tab modified, and closing it asks first" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        open(mut s, "/r/a.sql")
+        let _ = send(mut s, .Text { text: "x" })
+        assert s.tabs[0].dirty && s.tabs[0].buf.text == "xselect 1"
+        let _ = send(mut s, .CloseActive)
+        assert s.pending is .Some(_) && s.tabs.len() == 1
+        let _ = send(mut s, .Cancel)
+        assert s.pending is .None && s.tabs.len() == 1
+        assert !send(mut s, .Quit)
+        assert send(mut s, .Confirm)
+        assert std.sys.Fs.read_text("/r/a.sql")? == "select 1"
+    }
+}
+
+test "a clean workspace quits and changes folder without asking" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        open(mut s, "/r/a.sql")
+        let _ = send(mut s, .OpenRoot { path: "/nope" })
+        assert s.root == "/r" && s.tabs.len() == 1 && !s.notice.is_empty()
+        let _ = send(mut s, .OpenRoot { path: "/r/d" })
+        assert s.root == "/r/d" && s.tabs.len() == 0 && s.notice.is_empty()
+        assert send(mut s, .Quit)
+    }
+}
+
+test "outside changes reload clean tabs and leave edited ones alone" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        open(mut s, "/r/a.sql")
+        open(mut s, "/r/d/a.sql")
+        let _ = send(mut s, .Text { text: "mine " })
+        assert !stale(s)
+        put("/r/d/a.sql", "from elsewhere")?
+        assert !stale(s)
+        put("/r/a.sql", "from elsewhere")?
+        assert stale(s)
+        let _ = send(mut s, .Tick)
+        assert !stale(s)
+        assert s.tabs[0].buf.text == "from elsewhere" && !s.tabs[0].dirty
+        assert s.tabs[1].buf.text == "mine select 2" && s.tabs[1].dirty
+        std.sys.Fs.remove("/r/a.sql")?
+        assert !stale(s)
+        let _ = send(mut s, .Tick)
+        assert s.tabs[0].buf.text == "from elsewhere"
+    }
+}
+
+test "command F formats JSON as one undo step and opens find elsewhere" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        open(mut s, "/r/c.json")
+        let _ = send(mut s, .FormatOrFind)
+        assert s.tabs[0].buf.text == "{\n  \"b\": 1\n}\n" && s.tabs[0].dirty && s.find is .None
+        let _ = send(mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+        assert s.tabs[0].buf.text == "{\"b\":1}"
+        open(mut s, "/r/a.sql")
+        let _ = send(mut s, .FormatOrFind)
+        let _ = send(mut s, .FindSet { text: "LECT" })
+        let _ = send(mut s, .FindNext { back: false })
+        assert s.tabs[1].buf.selected() == "lect"
+    }
+}
+
+test "cut removes the selection and hands it to the clipboard; copy leaves it" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        open(mut s, "/r/a.sql")
+        let cmd = ui.Mods { cmd: true }
+        let _ = send(mut s, .Key { key: .Char { ch: 'a' }, mods: cmd })
+        let _ = send(mut s, .Key { key: .Char { ch: 'c' }, mods: cmd })
+        assert s.tabs[0].buf.text == "select 1" && !s.tabs[0].dirty
+        let _ = send(mut s, .Key { key: .Char { ch: 'x' }, mods: cmd })
+        assert s.tabs[0].buf.text == "" && s.asks.len() == 2
+        assert s.asks[1] is .Copy { text } && text == "select 1"
+    }
+}
+
+test "preview shows unsaved text, follows relative links and never edits" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        open(mut s, "/r/b.md")
+        let _ = send(mut s, .Key { key: .End, mods: ui.Mods {} })
+        let _ = send(mut s, .Text { text: "!" })
+        let _ = send(mut s, .TogglePreview)
+        assert s.tabs[0].preview && s.tabs[0].page[0].pieces[0].text == "hi!"
+        let _ = send(mut s, .Text { text: "no" })
+        assert s.tabs[0].buf.text.starts_with("# hi!\n")
+        let _ = send(mut s, .Link { url: "https://x.y" })
+        assert s.asks.len() == 1
+        let _ = send(mut s, .Link { url: "./b.md#x" })
+        assert s.tabs.len() == 1
+        open(mut s, "/r/a.sql")
+        let _ = send(mut s, .TogglePreview)
+        assert !s.tabs[1].preview
+    }
+}
+
+test "moving the caret off screen scrolls to it" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        put("/r/long.txt", std.text.repeat("line\n", 500))?
+        open(mut s, "/r/long.txt")
+        let _ = send(mut s, .Key { key: .Down, mods: ui.Mods { cmd: true } })
+        assert s.tabs[0].scroll_y > 500.0 * LINE_H - s.editor_h()
+        let _ = send(mut s, .Key { key: .Up, mods: ui.Mods { cmd: true } })
+        assert s.tabs[0].scroll_y == 0.0
+    }
+}
+
+test "every line on screen is coloured after any message" {
+    provide { std.sys.MemFs } {
+        let s = opened()?
+        put("/r/two.sql", std.text.repeat("select 1\n", 400))?
+        open(mut s, "/r/two.sql")
+        let spans: Vec<syntax.Span> = []
+        let _ = send(mut s, .Tick)
+        s.tabs[0].buf.spans(20, mut spans)
+        assert spans[0].tone is .Keyword
+        let _ = send(mut s, .Wheel { dx: 0.0, dy: 5000.0 })
+        s.tabs[0].buf.spans(260, mut spans)
+        assert spans[0].tone is .Keyword
+    }
+}

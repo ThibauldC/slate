@@ -1,13 +1,17 @@
 #!/bin/bash
+# Builds "build/Slate.app" and build/Slate.dmg.
 set -euo pipefail
 
 cd "$(dirname "$0")"
-cargo build --release --target-dir target
+mkdir -p build
+blood build -o build/slate
 
-app="target/release/Slate.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/slate "$app/Contents/MacOS/slate"
+app="build/Slate.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/fonts"
+cp build/slate "$app/Contents/MacOS/slate"
 cp assets/Slate.icns "$app/Contents/Resources/Slate.icns"
+cp assets/fonts/* "$app/Contents/Resources/fonts/"
 cat > "$app/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -27,7 +31,7 @@ cat > "$app/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 plutil -lint "$app/Contents/Info.plist"
-diskutil image create from --volumeName Slate --format UDZO "$app" target/release/Slate.dmg
+rm -f build/Slate.dmg
+diskutil image create from --volumeName "Slate" --format UDZO "$app" build/Slate.dmg
 
-echo "Created $app and target/release/Slate.dmg"
-echo "Drag Slate.app to Applications, then keep it in the Dock."
+echo "Created $app and build/Slate.dmg"

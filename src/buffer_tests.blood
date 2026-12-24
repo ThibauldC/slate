@@ -1,0 +1,107 @@
+namespace slate
+
+priv fn buf_of(text: str) -> Buffer { Buffer.new(text.clone(), "text") }
+
+test "typing groups into words; undo and redo step over groups" {
+    let b = buf_of("")
+    for c in ["h", "i", " ", "y", "o"] { assert b.insert(c) }
+    assert b.text == "hi yo"
+    assert b.undo() && b.text == "hi "
+    assert b.undo() && b.text == "hi"
+    assert b.redo() && b.text == "hi "
+    assert b.undo() && b.undo() && b.text == ""
+    assert !b.undo()
+    assert b.redo() && b.insert("!") && !b.redo()
+    assert b.text == "hi!"
+}
+
+test "moving the caret starts a new undo step" {
+    let b = buf_of("")
+    let _ = b.insert("a")
+    b.move_by(.Grapheme, false, false)
+    let _ = b.insert("b")
+    assert b.text == "ba"
+    assert b.undo() && b.text == "a"
+}
+
+test "steps treat a grapheme as one and cross line breaks, CRLF included" {
+    let b = buf_of("e\u{301}\r\nx")
+    b.move_by(.Grapheme, true, false)
+    assert b.caret == 3
+    b.move_by(.Grapheme, true, false)
+    assert b.caret == 5
+    b.move_by(.Grapheme, false, false)
+    assert b.caret == 3
+    assert b.erase(.Grapheme, false) && b.text == "\r\nx"
+    assert b.erase(.Grapheme, true) && b.text == "x"
+}
+
+test "columns count tabs and wide characters as cells" {
+    let b = buf_of("\ta漢b")
+    assert b.col_of(1) == 4 && b.col_of(2) == 5 && b.col_of(5) == 7
+    assert b.at_col(0, 4) == 1 && b.at_col(0, 7) == 5 && b.at_col(0, 99) == 6
+    assert b.at_col(0, 1) == 0 && b.at_col(0, 3) == 1
+}
+
+test "vertical moves keep their column across a short line" {
+    let b = buf_of("abcdef\nx\nabcdef")
+    b.go(5, false)
+    b.move_lines(1, false)
+    assert b.caret == 8
+    b.move_lines(1, true)
+    assert b.caret == 14 && b.anchor == 8
+    b.move_lines(9, false)
+    assert b.caret == b.text.len()
+}
+
+test "a new line keeps the indentation and the file's line ending" {
+    let b = buf_of("  a\r\nb")
+    b.go(3, false)
+    assert b.newline() && b.text == "  a\r\n  \r\nb"
+}
+
+test "tab indents selected lines and shift-tab reverses it" {
+    let b = buf_of("a\n\nb\nc")
+    b.go(0, false)
+    b.go(5, true)
+    assert b.indent(false) && b.text == "    a\n\n    b\nc"
+    assert b.indent(true) && b.text == "a\n\nb\nc"
+    b.go(1, false)
+    assert b.indent(false) && b.text == "a   \n\nb\nc"
+}
+
+test "find ignores case, wraps both ways and survives multi-byte text" {
+    let b = buf_of("Sel é SEL sel")
+    assert b.find("sel", false) && b.caret == 3
+    assert b.find("sel", false) && b.caret == 10
+    assert b.find("sel", true) && b.caret == 3
+    assert b.find("sel", true) && b.caret == 14
+    assert b.find("sel", false) && b.caret == 3
+    assert !b.find("nope", false) && b.find("é", false)
+}
+
+test "an edit recolours the lines below it, and undo restores them" {
+    let b = Buffer.new("select 1\nfrom t", "sql")
+    let spans: Vec<syntax.Span> = []
+    b.lex_to(1)
+    b.spans(1, mut spans)
+    assert spans[0].tone is .Keyword
+    b.go(0, false)
+    let _ = b.insert("'")
+    b.lex_to(1)
+    b.spans(1, mut spans)
+    assert spans[0].tone is .StringLit
+    let _ = b.undo()
+    b.lex_to(1)
+    b.spans(1, mut spans)
+    assert spans[0].tone is .Keyword
+}
+
+test "reload keeps the caret's line and column" {
+    let b = buf_of("one\ntwo\nthree")
+    b.go(6, false)
+    b.reload("ONE\nTWO!")
+    assert b.caret == 6 && b.text == "ONE\nTWO!"
+    b.reload("x")
+    assert b.caret == 1
+}

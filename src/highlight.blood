@@ -1,0 +1,172 @@
+/// Line-by-line highlighting. `syntax` lexes ten languages; YAML, TOML and Markdown, which it
+/// lacks, get small lexers here.
+namespace slate
+
+@derive(Copy, Eq)
+pub enum Lang { Syntax, Yaml, Toml, Markdown }
+
+/// What a line's highlighting depends on from the lines above it.
+@derive(Copy)
+pub struct Lexer {
+    lang: Lang
+    inner: syntax.Lexer
+    /// Yaml: 1 + the indent of the key whose block text we are in. Toml: the byte of an open
+    /// triple quote. Markdown: the byte of an open code fence. 0 outside all of them.
+    open: u64 = 0
+}
+
+pub fn lexer_for(language: str) -> Lexer {
+    let lang: Lang = match language {
+        "yaml" => .Yaml
+        "toml" => .Toml
+        "markdown" => .Markdown
+        _ => .Syntax
+    }
+    Lexer { lang, inner: syntax.start(language) }
+}
+
+/// Replaces `out` with the spans of `line` and moves `lx` past it.
+pub fn Lexer.line(mut lx: Lexer, line: str, mut out: Vec<syntax.Span>) {
+    match lx.lang {
+        .Syntax => { syntax.lex_line(mut lx.inner, line, mut out) }
+        .Yaml => { out.clear(); yaml_line(mut lx, line, mut out) }
+        .Toml => { out.clear(); toml_line(mut lx, line, mut out) }
+        .Markdown => { out.clear(); markdown_line(mut lx, line, mut out) }
+    }
+}
+
+/// Appends a span from the end of the last one up to `end`.
+priv fn paint(mut out: Vec<syntax.Span>, end: u64, tone: syntax.Tone) {
+    let start = if out.len() == 0 { 0 } else { out[out.len() - 1].end }
+    if end > start { out.push(syntax.Span { start, end, tone }) }
+}
+
+priv fn is_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c == '-' || c == '.' || c == '+' }
+
+priv fn word_tone(w: str) -> syntax.Tone {
+    if w == "true" || w == "false" || w == "null" || w == "yes" || w == "no" { return .Constant }
+    let digits = false
+    for i in 0..w.len() {
+        let c = w.byte(i)
+        if std.text.is_ascii_digit(c) { digits = true } else if !(c == '-' || c == '.' || c == '_' || c == ':' || c == '+') { return .Plain }
+    }
+    if digits { .Number } else { .Plain }
+}
+
+/// Values shared by YAML and TOML: quoted strings, comments, numbers and constants from `from` on.
+priv fn paint_values(line: str, from: u64, plain: syntax.Tone, mut out: Vec<syntax.Span>) {
+    let i = from
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == '#' && (i == 0 || line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t') {
+            paint(mut out, line.len(), .Comment)
+            return
+        }
+        let start = i
+        i += 1
+        if c == '"' || c == '\'' {
+            while i < line.len() && line.byte(i) != c { i += if line.byte(i) == '\\' && c == '"' && i + 1 < line.len() { 2 } else { 1 } }
+            if i < line.len() { i += 1 }
+            paint(mut out, i, .StringLit)
+        } else if is_word(c) {
+            while i < line.len() && is_word(line.byte(i)) { i += 1 }
+            let tone = word_tone(line[start..i])
+            paint(mut out, i, if tone is .Plain { plain } else { tone })
+        } else if c == '[' || c == ']' || c == '{' || c == '}' || c == ',' || c == '|' || c == '>' {
+            paint(mut out, i, .Punctuation)
+        } else if c == '&' || c == '*' || c == '!' {
+            while i < line.len() && is_word(line.byte(i)) { i += 1 }
+            paint(mut out, i, .Type)
+        } else {
+            // A multi-byte character is painted whole.
+            while i < line.len() && !line.is_char_boundary(i) { i += 1 }
+            paint(mut out, i, plain)
+        }
+    }
+}
+
+priv fn yaml_line(mut lx: Lexer, line: str, mut out: Vec<syntax.Span>) {
+    let col = indent_of(line)
+    if lx.open > 0 {
+        if col >= lx.open || line.trim().is_empty() { paint(mut out, line.len(), .StringLit); return }
+        lx.open = 0
+    }
+    let at = col
+    paint(mut out, at, .Space)
+    while line[at..].starts_with("- ") || line[at..] == "-" {
+        paint(mut out, at + 1, .Punctuation)
+        at += 1
+        at += indent_of(line[at..])
+        paint(mut out, at, .Space)
+    }
+    if line[at..].starts_with("---") { paint(mut out, line.len(), .Punctuation); return }
+    if opens_block(line[at..]) { lx.open = if key_end(line[at..]) is .Some(_) { at + 1 } else { col + 1 } }
+    if !line[at..].starts_with("#") && key_end(line[at..]) is .Some(end) {
+        paint(mut out, at + end - 1, .Property)
+        paint(mut out, at + end, .Punctuation)
+        at += end
+    }
+    paint_values(line, at, .StringLit, mut out)
+}
+
+priv fn toml_line(mut lx: Lexer, line: str, mut out: Vec<syntax.Span>) {
+    let at: u64 = 0
+    if lx.open > 0 {
+        let fence = if lx.open == 34 { "\"\"\"" } else { "'''" }
+        let end = try { line.find(fence)? + 3 } catch { NotFound { .. } => 0 }
+        paint(mut out, if end == 0 { line.len() } else { end }, .StringLit)
+        if end == 0 { return }
+        lx.open = 0
+        at = end
+    } else if line.trim().starts_with("[") && !line.contains("=") {
+        let end = line.find("#") ?? line.len()
+        paint(mut out, end, .Type)
+        paint(mut out, line.len(), .Comment)
+        return
+    } else if !line.trim().starts_with("#") {
+        let eq = line.find("=") ?? 0
+        paint(mut out, eq, .Property)
+        if eq > 0 { paint(mut out, eq + 1, .Punctuation); at = eq + 1 }
+    }
+    for q in ["\"\"\"", "'''"] {
+        let open = try { line.find_from(q, at)? } catch { NotFound { .. } => continue }
+        let close = try { line.find_from(q, open + 3)? + 3 } catch { NotFound { .. } => 0 }
+        paint_values(line[..open], at, .Plain, mut out)
+        if close == 0 { lx.open = q.byte(0).to_u64(); paint(mut out, line.len(), .StringLit); return }
+        paint(mut out, close, .StringLit)
+        paint_values(line, close, .Plain, mut out)
+        return
+    }
+    paint_values(line, at, .Plain, mut out)
+}
+
+priv fn markdown_line(mut lx: Lexer, line: str, mut out: Vec<syntax.Span>) {
+    let body = line.trim()
+    let fence: u64 = if body.starts_with("```") { 96 } else if body.starts_with("~~~") { 126 } else { 0 }
+    if lx.open > 0 || fence > 0 {
+        paint(mut out, line.len(), if fence > 0 { .Punctuation } else { .StringLit })
+        if fence > 0 && (lx.open == 0 || lx.open == fence) { lx.open = if lx.open == 0 { fence } else { 0 } }
+        return
+    }
+    if body.starts_with("#") { paint(mut out, line.len(), .Keyword); return }
+    if body.starts_with(">") { paint(mut out, line.len(), .Comment); return }
+    let i = indent_of(line)
+    paint(mut out, i, .Space)
+    if body.starts_with("- ") || body.starts_with("* ") || body.starts_with("+ ") { i += 1; paint(mut out, i, .Operator) }
+    while i < line.len() {
+        let c = line.byte(i)
+        // Emphasis, code and links end on this line, or they are plain text.
+        let close = if c == '`' { "`" } else if line[i..].starts_with("**") { "**" } else if c == '[' { ")" } else { "" }
+        let end: u64 = if close.is_empty() || (c == '[' && !line[i..].contains("](")) { 0 } else {
+            try { line.find_from(close, i + close.len())? + close.len() } catch { NotFound { .. } => 0 }
+        }
+        if end > 0 {
+            i = end
+            paint(mut out, i, if c == '`' { .StringLit } else if c == '[' { .Function } else { .Type })
+        } else {
+            i += 1
+            while i < line.len() && !line.is_char_boundary(i) { i += 1 }
+            paint(mut out, i, .Plain)
+        }
+    }
+}
