@@ -25,6 +25,7 @@ pub struct Palette {
     pub found: ui.Color
     pub line: ui.Color
     pub hover: ui.Color
+    /// Syntax colours keep distinct hues: in shades of red alone, tokens look the same.
     pub keyword: ui.Color
     pub string: ui.Color
     pub number: ui.Color
@@ -44,8 +45,8 @@ pub fn palette(light: bool) -> Palette {
             blood: hex(0xc4122a), vein: hex(0x9e0f22), on_blood: hex(0xfff3ec)
             select: ui.Color.from_rgb(0xc4122a, 0.18), found: ui.Color.from_rgb(0xe08a1e, 0.35)
             line: ui.Color.from_rgb(0x7d0a18, 0.05), hover: ui.Color.from_rgb(0x7d0a18, 0.08)
-            keyword: hex(0xb00f27), string: hex(0x94540a), number: hex(0xb0431d), kind: hex(0x7a5a18)
-            function: hex(0x9c2459), property: hex(0x8c2f39), constant: hex(0x7a3a8c)
+            keyword: hex(0xb00f27), string: hex(0x4a6b12), number: hex(0xa84a00), kind: hex(0x7a5a00)
+            function: hex(0x1f5fa8), property: hex(0x0b6b66), constant: hex(0x7a3a8c)
         }
     }
     Palette {
@@ -54,8 +55,8 @@ pub fn palette(light: bool) -> Palette {
         blood: hex(0xe5152f), vein: hex(0x7f0b1b), on_blood: hex(0xffeae4)
         select: ui.Color.from_rgb(0xe5152f, 0.13), found: ui.Color.from_rgb(0xf0a04b, 0.20)
         line: ui.Color.from_rgb(0xe5152f, 0.025), hover: ui.Color.from_rgb(0xff5566, 0.09)
-        keyword: hex(0xff4d5f), string: hex(0xeab07a), number: hex(0xf58a6c), kind: hex(0xe6cba6)
-        function: hex(0xff9db0), property: hex(0xf0a3a0), constant: hex(0xc998dd)
+        keyword: hex(0xff4d5f), string: hex(0xa9c77d), number: hex(0xf5a04b), kind: hex(0xe6c877)
+        function: hex(0x82b4f0), property: hex(0x6cc5bb), constant: hex(0xc998dd)
     }
 }
 
