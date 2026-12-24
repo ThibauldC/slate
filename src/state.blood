@@ -277,6 +277,16 @@ priv fn save(mut s: Slate) needs { std.sys.Fs } {
     } catch { FileError { why } => s.notice = "Cannot save ${s.shown(path)}: $why" }
 }
 
+/// Whether another program changed the file of a tab without unsaved edits. Time for a `Tick`.
+pub fn stale(s: Slate) -> bool needs { std.sys.Fs } {
+    for t in s.tabs {
+        if t.dirty { continue }
+        let now = stamp_of(t.path)
+        if now is .Some(_) && now != t.stamp { return true }
+    }
+    false
+}
+
 /// Reloads unmodified tabs whose file another program changed. Unsaved edits are never replaced.
 priv fn watch(mut s: Slate) needs { std.sys.Fs } {
     let changed = false

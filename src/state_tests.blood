@@ -83,12 +83,17 @@ test "outside changes reload clean tabs and leave edited ones alone" {
         open(mut s, "/r/a.sql")
         open(mut s, "/r/d/a.sql")
         let _ = send(mut s, .Text { text: "mine " })
-        put("/r/a.sql", "from elsewhere")?
+        assert !stale(s)
         put("/r/d/a.sql", "from elsewhere")?
+        assert !stale(s)
+        put("/r/a.sql", "from elsewhere")?
+        assert stale(s)
         let _ = send(mut s, .Tick)
+        assert !stale(s)
         assert s.tabs[0].buf.text == "from elsewhere" && !s.tabs[0].dirty
         assert s.tabs[1].buf.text == "mine select 2" && s.tabs[1].dirty
         std.sys.Fs.remove("/r/a.sql")?
+        assert !stale(s)
         let _ = send(mut s, .Tick)
         assert s.tabs[0].buf.text == "from elsewhere"
     }
