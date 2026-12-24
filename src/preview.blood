@@ -1,0 +1,226 @@
+/// Lays rendered Markdown out as wrapped rows of fixed-width cells, ready to paint.
+namespace slate
+
+@derive(Copy, Eq, Show)
+pub enum Look { Plain, Strong, Em, Code, Link, Muted, Marker }
+
+pub struct Piece {
+    pub text: str
+    pub look: Look = .Plain
+    /// Where a click goes; empty for plain text.
+    pub link: str = ""
+}
+
+@derive(Eq)
+pub enum RowKind {
+    Text
+    Code
+    Rule
+    /// An image file, or an address Slate does not fetch.
+    Image { path: str }
+}
+
+pub struct Row {
+    pub kind: RowKind = .Text
+    pub pieces: Vec<Piece> = []
+    /// Heading level, 0 for body text.
+    pub level: u64 = 0
+    pub indent: u64 = 0
+    pub quote: u64 = 0
+}
+
+/// Text size of a heading level, relative to the body.
+pub fn heading_scale(level: u64) -> f32 {
+    match level { 1 => 1.75, 2 => 1.4, 3 => 1.15, _ => 1.0 }
+}
+
+struct Layout {
+    rows: Vec<Row> = []
+    cols: u64
+    quote: u64 = 0
+    lists: u64 = 0
+    /// Marker of the list item just opened, waiting for its first line.
+    marker: str = ""
+}
+
+priv fn put_row(mut p: Layout, kind: RowKind, move pieces: Vec<Piece>, level: u64, indent: u64) {
+    p.rows.push(Row { kind: kind.clone(), pieces: move pieces, level, indent, quote: p.quote })
+}
+
+priv fn gap(mut p: Layout) { if p.rows.len() > 0 { put_row(mut p, .Text, [], 0, 0) } }
+
+/// Breaks `pieces` at spaces so each row fits the page.
+priv fn flow(mut p: Layout, pieces: Vec<Piece>, level: u64) {
+    let marker = std.mem.replace(mut p.marker, "")
+    let hang = p.lists * 2
+    let taken = hang + p.quote * 2
+    let room = std.num.max(p.cols, taken + 8) - taken
+    let width = (room.to_f32() / heading_scale(level)).to_u64()
+    let row: Vec<Piece> = []
+    let used: u64 = 0
+    let at = p.rows.len()
+    for x in pieces {
+        if x.text == "\n" {
+            put_row(mut p, .Text, std.mem.replace(mut row, []), level, hang)
+            used = 0
+            continue
+        }
+        let words = x.text.split(" ")
+        for i in 0..words.len() {
+            let w = std.text.str_width(words[i])
+            let space: u64 = if i > 0 && used > 0 { 1 } else { 0 }
+            if used > 0 && used + space + w > width {
+                put_row(mut p, .Text, std.mem.replace(mut row, []), level, hang)
+                used = 0
+            } else if space > 0 {
+                row.push(Piece { text: " ", look: x.look, link: x.link.clone() })
+                used += 1
+            }
+            if w > 0 {
+                row.push(Piece { text: words[i].clone(), look: x.look, link: x.link.clone() })
+                used += w
+            }
+        }
+    }
+    if used > 0 || !marker.is_empty() { put_row(mut p, .Text, move row, level, hang) }
+    if !marker.is_empty() {
+        // The bullet or number hangs to the left of the item's first row.
+        p.rows[at].indent = hang - std.num.min(hang, std.text.str_width(marker))
+        let old = std.mem.replace(mut p.rows[at].pieces, [Piece { text: move marker, look: .Marker }])
+        p.rows[at].pieces.append_move(move old)
+    }
+}
+
+priv fn lossy(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+/// Reads one run of inline Markdown into styled pieces. Images become their own list.
+priv fn inline_pieces(mut sc: md.Inlines, text: [u8], cell: bool, mut out: Vec<Piece>, mut images: Vec<Piece>) {
+    let strong: u64 = 0
+    let em: u64 = 0
+    let link = ""
+    let image = ""
+    let alt = ""
+    let each: Vec<Piece> = []
+    if cell {
+        sc.parse_cell(text) { e => on_inline(e, mut strong, mut em, mut link, mut image, mut alt, mut each, mut images) }
+    } else {
+        sc.parse(text) { e => on_inline(e, mut strong, mut em, mut link, mut image, mut alt, mut each, mut images) }
+    }
+    out.append_move(move each)
+}
+
+priv fn on_inline(e: md.Inline, mut strong: u64, mut em: u64, mut link: str, mut image: str, mut alt: str,
+    mut out: Vec<Piece>, mut images: Vec<Piece>) {
+    let look: Look = if !link.is_empty() { .Link } else if strong > 0 { .Strong } else if em > 0 { .Em } else { .Plain }
+    match e {
+        .Text { text } => {
+            if image.is_empty() { out.push(Piece { text: lossy(text), look, link: link.clone() }) } else { alt.push(lossy(text)) }
+        }
+        .Code { text } => {
+            if image.is_empty() { out.push(Piece { text: lossy(text), look: .Code, link: link.clone() }) } else { alt.push(lossy(text)) }
+        }
+        .Html { text } => { out.push(Piece { text: lossy(text), look: .Muted }) }
+        .Autolink { kind, text, .. } => {
+            let shown = lossy(text)
+            let to = match kind { .Www => "http://$shown", .Email => "mailto:$shown", _ => shown.clone() }
+            out.push(Piece { text: move shown, look: .Link, link: move to })
+        }
+        .Open { tag } => match tag { .Strong => strong += 1, _ => em += 1 }
+        .Close { tag } => match tag { .Strong => strong -= 1, _ => em -= 1 }
+        .Link { dest, .. } => { link = lossy(dest) }
+        .EndLink => { link = "" }
+        .Image { dest, .. } => { image = lossy(dest); alt = "" }
+        .EndImage => {
+            images.push(Piece { text: std.mem.replace(mut alt, ""), link: std.mem.replace(mut image, "") })
+        }
+        .Break { kind } => { out.push(Piece { text: if kind is .Hard { "\n" } else { " " } }) }
+    }
+}
+
+priv fn put_table(mut p: Layout, mut sc: md.Inlines, table: [u8]) {
+    let cells: Vec<Vec<str>> = []
+    let widths: Vec<u64> = []
+    let spans: Vec<md.Span> = []
+    let text = lossy(table)
+    let lines = text.lines()
+    for l in 0..lines.len() {
+        if l == 1 { continue }
+        md.split_table_row(lines[l], mut spans)
+        let row: Vec<str> = []
+        for i in 0..spans.len() {
+            let found: Vec<Piece> = []
+            let images: Vec<Piece> = []
+            inline_pieces(mut sc, spans[i].slice(lines[l]), true, mut found, mut images)
+            let s = ""
+            for x in found { s.push(x.text) }
+            let w = std.text.str_width(s)
+            if i < widths.len() { widths[i] = std.num.max(widths[i], w) } else { widths.push(w) }
+            row.push(move s)
+        }
+        cells.push(move row)
+    }
+    for r in 0..cells.len() {
+        let line = ""
+        for i in 0..cells[r].len() {
+            line.push(cells[r][i])
+            line.push(std.text.repeat(" ", widths[i] + 3 - std.text.str_width(cells[r][i])))
+        }
+        put_row(mut p, .Code, [Piece { text: move line, look: if r == 0 { .Strong } else { .Plain } }], 0, 0)
+    }
+}
+
+/// `dir` is the folder relative image paths start from.
+pub fn preview_rows(src: str, cols: u64, dir: str) -> Vec<Row> {
+    let p = Layout { cols }
+    md.parse_events(src, .Gfm) { batch, mut sc => lay_batch(mut p, batch, mut sc, dir) }
+    move p.rows
+}
+
+priv fn lay_batch(mut p: Layout, batch: md.Batch, mut sc: md.Inlines, dir: str) {
+    for i in 0..batch.events.len() {
+        match batch.events[i] {
+            .Quote { count } => { p.quote += count }
+            .EndQuote { count } => { p.quote -= count }
+            .EndList { count, .. } => { p.lists -= count }
+            .EndItem => {}
+            .Item { kind, position, task } => {
+                if position is .First { .. } { p.lists += 1 }
+                p.marker = match kind { .Bullet => "• ", .Ordered { start } => "$start. " }
+                if task is .Checked { p.marker = "✓ " }
+                if task is .Unchecked { p.marker = "☐ " }
+                if p.lists == 1 && position is .First { .. } { gap(mut p) }
+            }
+            .Heading { level, text } => {
+                gap(mut p)
+                let pieces: Vec<Piece> = []
+                let images: Vec<Piece> = []
+                inline_pieces(mut sc, text.slice(batch.text), false, mut pieces, mut images)
+                flow(mut p, pieces, level)
+            }
+            .Para { text, .. } => {
+                if p.lists == 0 { gap(mut p) }
+                let pieces: Vec<Piece> = []
+                let images: Vec<Piece> = []
+                inline_pieces(mut sc, text.slice(batch.text), false, mut pieces, mut images)
+                if pieces.len() > 0 { flow(mut p, pieces, 0) }
+                for x in images {
+                    let remote = x.link.contains("://") || x.link.starts_with("data:")
+                    let path = if remote { x.link.clone() } else { std.path.normalize(std.path.join(dir, x.link)) }
+                    put_row(mut p, .Image { path: move path }, [Piece { text: x.text.clone(), look: .Muted }], 0, 0)
+                }
+            }
+            .Rule => { gap(mut p); put_row(mut p, .Rule, [], 0, 0) }
+            .Code { text, .. } => {
+                gap(mut p)
+                let code = lossy(text.slice(batch.text))
+                for l in code.lines() { put_row(mut p, .Code, [Piece { text: l.replace("\t", "    ") }], 0, p.lists * 2) }
+            }
+            .Raw { text } => {
+                gap(mut p)
+                let raw = lossy(text.slice(batch.text))
+                for l in raw.lines() { put_row(mut p, .Text, [Piece { text: l.clone(), look: .Muted }], 0, 0) }
+            }
+            .Table { text, .. } => { gap(mut p); put_table(mut p, mut sc, text.slice(batch.text)) }
+        }
+    }
+}

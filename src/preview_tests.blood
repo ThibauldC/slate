@@ -1,0 +1,37 @@
+namespace slate
+
+priv fn shown(src: str, cols: u64) -> str {
+    let out = ""
+    for r in preview_rows(src, cols, "/d") {
+        out.push(std.text.repeat(" ", r.indent))
+        for x in r.pieces { out.push(x.text) }
+        out.push("\n")
+    }
+    out
+}
+
+test "paragraphs wrap at the page width" {
+    assert shown("aaaa bbbb cccc dddd eeee", 20) == "aaaa bbbb cccc dddd\neeee\n"
+    assert shown("a\nb", 40) == "a b\n"
+}
+
+test "lists hang their markers and nest" {
+    assert shown("- a\n- b\n  - c\n", 40) == "• a\n• b\n  • c\n"
+    assert shown("1. a\n2. b\n\nend", 40) == "1. a\n2. b\n\nend\n"
+    assert shown("- [x] a\n- [ ] b\n", 40) == "✓ a\n☐ b\n"
+    assert shown("- aaaa bbbb cccc dddd eeee\n", 20) == "• aaaa bbbb cccc\n  dddd eeee\n"
+}
+
+test "links, code and headings keep their meaning" {
+    let rows = preview_rows("# T\n\nsee [x **y**](b.md) `c`", 40, "/d")
+    assert rows[0].level == 1
+    let links: u64 = 0
+    for x in rows[2].pieces { if x.link == "b.md" { links += 1 } }
+    assert links >= 2 && rows[2].pieces[rows[2].pieces.len() - 1].look is .Code
+}
+
+test "tables line up and images resolve beside the file" {
+    assert shown("|a|b|\n|-|-|\n|ccc|d|\n", 40) == "a     b   \nccc   d   \n"
+    let rows = preview_rows("![pic](i/x.png)", 40, "/d")
+    assert rows[rows.len() - 1].kind == RowKind.Image { path: "/d/i/x.png" }
+}
