@@ -1,0 +1,5 @@
+#!/bin/sh
+# usage: slate-blood [file|folder]
+path=$(realpath "${1:-.}") || exit 1
+# -n: macOS drops --args if Slate Blood is already running.
+exec open -na "Slate Blood" --args "$path"
