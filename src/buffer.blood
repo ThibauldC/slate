@@ -1,0 +1,356 @@
+/// One file's text with its caret, selection and undo history. Offsets are UTF-8 bytes; columns
+/// are fixed-width cells, so the painted grid and the mouse agree on any text.
+namespace slate
+
+pub const TAB: u64 = 4
+/// Undo depth and the bytes it may retain, per file.
+priv const HISTORY: ui.doc.HistoryLimit = ui.doc.HistoryLimit { edits: 100_000, bytes: 67_108_864 }
+/// shortcut: longer lines (minified files) are drawn uncoloured; lift it if spans are ever cached per line.
+priv const MAX_LEXED_LINE: u64 = 20_000
+
+@derive(Copy, Eq)
+pub enum Typing { None, Word, Space, Erase }
+
+pub struct Buffer {
+    priv doc: ui.doc.Document
+    /// The committed text, mirrored because `Document` lends no view of its own.
+    pub text: str
+    /// Byte offset where each line starts.
+    pub starts: Vec<u64>
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    /// Column that vertical moves aim for, kept across short lines.
+    priv goal: Option<u64> = .None
+    /// Document edits per undo step, so a typed word undoes at once.
+    priv undo_steps: Vec<u64> = []
+    priv redo_steps: Vec<u64> = []
+    priv typing: Typing = .None
+    priv eol: str
+    /// Lexer state entering each line, valid for as many lines as it holds.
+    priv lexers: Vec<Lexer>
+    priv language: str
+}
+
+priv fn line_starts(text: str) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let bytes: [u8] = text
+    let i: u64 = 0
+    loop {
+        i = std.bytes.find_byte(bytes, i, bytes.len(), '\n')
+        if i >= bytes.len() { break }
+        i += 1
+        out.push(i)
+    }
+    out
+}
+
+pub fn Buffer.new(move text: str, language: str) -> Buffer {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    Buffer {
+        starts: line_starts(text), text: text.clone(), eol, language: language.clone()
+        lexers: [lexer_for(language)], doc: ui.doc.Document.new(move text, HISTORY)
+    }
+}
+
+pub fn Buffer.line_count(b: Buffer) -> u64 { b.starts.len() }
+
+/// End of line `line`, before its line break.
+pub fn Buffer.line_end(b: Buffer, line: u64) -> u64 {
+    if line + 1 >= b.starts.len() { return b.text.len() }
+    let end = b.starts[line + 1] - 1
+    if end > b.starts[line] && b.text.byte(end - 1) == '\r' { end - 1 } else { end }
+}
+
+pub fn Buffer.line_of(b: Buffer, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = b.starts.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if b.starts[mid] <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// One character as painted: its end offset and how many cells it takes from column `col`.
+priv fn cell_at(text: str, at: u64, limit: u64, col: u64) -> (u64, u64) {
+    let c = text.byte(at)
+    if c == '\t' { return (at + 1, TAB - col % TAB) }
+    if c >= ' ' && c < 127 && (at + 1 >= limit || text.byte(at + 1) < 128) { return (at + 1, 1) }
+    let end = std.text.cluster_bounded(text, at, limit).end
+    if end <= at { return (limit, 1) }
+    // Control characters still take a cell, so the caret can stand on each side of them.
+    (end, std.num.max(std.text.str_width_range(text, at, end), 1))
+}
+
+/// The cell column of byte `at` on its line.
+pub fn Buffer.col_of(b: Buffer, at: u64) -> u64 {
+    let i = b.starts[b.line_of(at)]
+    let col: u64 = 0
+    while i < at {
+        let (end, w) = cell_at(b.text, i, b.text.len(), col)
+        i = end
+        col += w
+    }
+    col
+}
+
+/// The byte whose left edge is nearest to column `col` of `line`, clamped to the line's end.
+pub fn Buffer.at_col(b: Buffer, line: u64, col: u64) -> u64 {
+    let l = std.num.min(line, b.starts.len() - 1)
+    let i = b.starts[l]
+    let limit = b.line_end(l)
+    let c: u64 = 0
+    while i < limit && c < col {
+        let (end, w) = cell_at(b.text, i, limit, c)
+        if c + w > col && (col - c) * 2 < w { break }
+        i = end
+        c += w
+    }
+    i
+}
+
+pub fn Buffer.selection(b: Buffer) -> (u64, u64) {
+    (std.num.min(b.anchor, b.caret), std.num.max(b.anchor, b.caret))
+}
+
+pub fn Buffer.selected(b: Buffer) -> str {
+    let (lo, hi) = b.selection()
+    b.text[lo..hi].clone()
+}
+
+/// Moves the caret, dropping the selection unless `extend`. Ends the current run of typing.
+pub fn Buffer.go(mut b: Buffer, at: u64, extend: bool) {
+    b.caret = std.num.min(at, b.text.len())
+    if !extend { b.anchor = b.caret }
+    b.goal = .None
+    b.typing = .None
+}
+
+/// Refreshes everything derived from the text after the document changed at `delta.at`.
+priv fn settle(mut b: Buffer, delta: ui.doc.EditDelta) {
+    let line = b.line_of(delta.at)
+    b.text = b.doc.to_str()
+    b.starts = line_starts(b.text)
+    b.lexers.truncate(line + 1)
+    b.caret = delta.at + delta.inserted_len
+    b.anchor = b.caret
+    b.goal = .None
+}
+
+/// Replaces `lo..hi`. Consecutive edits of one `kind` other than `.None` share an undo step.
+pub fn Buffer.replace(mut b: Buffer, lo: u64, hi: u64, text: str, kind: Typing) -> bool {
+    let sel = ui.doc.Selection { anchor: lo, caret: hi }
+    let joined = !(kind is .None) && kind == b.typing && b.undo_steps.len() > 0
+    let rev = b.doc.rev()
+    let .Some(delta) = b.doc.apply(rev, .Replace { selection: sel, text: text.clone() }) else { return false }
+    settle(mut b, delta)
+    if joined { b.undo_steps[b.undo_steps.len() - 1] += 1 } else { b.undo_steps.push(1) }
+    b.redo_steps.clear()
+    b.typing = kind
+    true
+}
+
+/// Types `text` over the selection.
+pub fn Buffer.insert(mut b: Buffer, text: str) -> bool {
+    let (lo, hi) = b.selection()
+    let one = text.len() > 0 && !text.contains("\n") && std.text.str_width(text) <= 2
+    let kind: Typing = if !one { .None } else if text == " " { .Space } else { .Word }
+    b.replace(lo, hi, text, kind)
+}
+
+/// Splits the line, repeating its indentation.
+pub fn Buffer.newline(mut b: Buffer) -> bool {
+    let (lo, _) = b.selection()
+    let start = b.starts[b.line_of(lo)]
+    let end = start
+    while end < lo && (b.text.byte(end) == ' ' || b.text.byte(end) == '\t') { end += 1 }
+    let text = b.eol.clone()
+    text.push(b.text[start..end])
+    b.insert(text)
+}
+
+/// Where one step from the caret lands, crossing line breaks at a line's edges.
+priv fn step(b: Buffer, right: bool, unit: ui.CaretUnit) -> u64 {
+    let line = b.line_of(b.caret)
+    let start = b.starts[line]
+    let end = b.line_end(line)
+    if !(unit is .Line) {
+        if right && b.caret >= end { return if line + 1 < b.starts.len() { b.starts[line + 1] } else { end } }
+        if !right && b.caret == start { return if line > 0 { b.line_end(line - 1) } else { 0 } }
+    }
+    start + ui.edit_step(b.text, start, end - start, b.caret - start, right, unit)
+}
+
+pub fn Buffer.move_by(mut b: Buffer, unit: ui.CaretUnit, right: bool, extend: bool) {
+    let (lo, hi) = b.selection()
+    // A plain arrow first collapses the selection to that side.
+    if !extend && lo != hi && unit is .Grapheme { b.go(if right { hi } else { lo }, false); return }
+    let line = b.line_of(b.caret)
+    if unit is .Line && !right {
+        // Home goes to the first character, then to the margin.
+        let first = b.starts[line]
+        while first < b.line_end(line) && (b.text.byte(first) == ' ' || b.text.byte(first) == '\t') { first += 1 }
+        b.go(if b.caret == first { b.starts[line] } else { first }, extend)
+        return
+    }
+    b.go(step(b, right, unit), extend)
+}
+
+/// Moves `lines` up (negative) or down, aiming for the column the run of moves began at.
+pub fn Buffer.move_lines(mut b: Buffer, lines: i64, extend: bool) {
+    let goal = b.goal ?? b.col_of(b.caret)
+    let to = b.line_of(b.caret).to_i64() + lines
+    if to < 0 { b.go(0, extend) }
+    else if to >= b.starts.len().to_i64() { b.go(b.text.len(), extend) }
+    else { b.go(b.at_col(to.to_u64(), goal), extend) }
+    b.goal = .Some(goal)
+}
+
+pub fn Buffer.erase(mut b: Buffer, unit: ui.CaretUnit, right: bool) -> bool {
+    let (lo, hi) = b.selection()
+    if lo != hi { return b.replace(lo, hi, "", .None) }
+    let to = step(b, right, unit)
+    b.replace(std.num.min(to, lo), std.num.max(to, lo), "", if unit is .Grapheme { .Erase } else { .None })
+}
+
+/// Indents (or outdents) every selected line, or types an indent at a bare caret.
+pub fn Buffer.indent(mut b: Buffer, out: bool) -> bool {
+    let (lo, hi) = b.selection()
+    let first = b.line_of(lo)
+    let last = b.line_of(hi)
+    if first == last && !out {
+        let col = b.col_of(lo)
+        return b.insert(std.text.repeat(" ", TAB - col % TAB))
+    }
+    // A selection ending at a line's margin does not include that line.
+    if last > first && b.starts[last] == hi { last -= 1 }
+    let start = b.starts[first]
+    let end = b.line_end(last)
+    let text = ""
+    for l in first..=last {
+        let s = b.starts[l]
+        let e = if l == last { end } else { b.starts[l + 1] }
+        if out {
+            let n: u64 = 0
+            while n < TAB && s + n < e && b.text.byte(s + n) == ' ' { n += 1 }
+            if n == 0 && s < e && b.text.byte(s) == '\t' { n = 1 }
+            text.push(b.text[s + n..e])
+        } else {
+            if b.line_end(l) > s { text.push(std.text.repeat(" ", TAB)) }
+            text.push(b.text[s..e])
+        }
+    }
+    let changed = b.replace(start, end, text, .None)
+    if changed { b.anchor = start }
+    changed
+}
+
+/// Selects the word or run of symbols at `at`.
+pub fn Buffer.select_word(mut b: Buffer, at: u64) {
+    let line = b.line_of(at)
+    let start = b.starts[line]
+    let (lo, hi) = ui.edit_run(b.text, start, b.line_end(line) - start, at - start)
+    b.go(start + lo, false)
+    b.go(start + hi, true)
+}
+
+pub fn Buffer.select_line(mut b: Buffer, line: u64) {
+    b.go(b.starts[line], false)
+    b.go(if line + 1 < b.starts.len() { b.starts[line + 1] } else { b.text.len() }, true)
+}
+
+pub fn Buffer.select_all(mut b: Buffer) {
+    b.go(0, false)
+    b.go(b.text.len(), true)
+}
+
+priv fn replay(mut b: Buffer, count: u64, back: bool) {
+    for _ in 0..count {
+        let rev = b.doc.rev()
+        // `.None`: the oldest edits of this step were dropped by the history limit.
+        let .Some(delta) = b.doc.apply(rev, if back { .Undo } else { .Redo }) else { break }
+        settle(mut b, delta)
+    }
+    b.typing = .None
+}
+
+pub fn Buffer.undo(mut b: Buffer) -> bool {
+    let .Some(n) = b.undo_steps.try_pop() else { return false }
+    replay(mut b, n, true)
+    b.redo_steps.push(n)
+    true
+}
+
+pub fn Buffer.redo(mut b: Buffer) -> bool {
+    let .Some(n) = b.redo_steps.try_pop() else { return false }
+    replay(mut b, n, false)
+    b.undo_steps.push(n)
+    true
+}
+
+/// The next (or previous) match of `query` from the selection, wrapping around. Selects it.
+pub fn Buffer.find(mut b: Buffer, query: str, back: bool) -> bool {
+    if query.is_empty() { return false }
+    let (lo, hi) = b.selection()
+    let hits = b.matches(query, 0, b.text.len())
+    if hits.len() == 0 { return false }
+    let pick = if back { hits[hits.len() - 1] } else { hits[0] }
+    if back {
+        for h in hits { if h < lo { pick = h } }
+    } else {
+        for h in hits { if h >= hi { pick = h; break } }
+    }
+    b.go(pick, false)
+    b.go(pick + query.len(), true)
+    true
+}
+
+/// Offsets of `query` within `from..to`, ignoring ASCII case, without overlaps.
+pub fn Buffer.matches(b: Buffer, query: str, from: u64, to: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if query.is_empty() { return out }
+    let first = std.text.ascii_lower(query.byte(0))
+    let i = from
+    while i + query.len() <= to {
+        if std.text.ascii_lower(b.text.byte(i)) == first && b.text.is_char_boundary(i + query.len())
+            && std.text.eq_ignore_ascii_case(b.text[i..i + query.len()], query) {
+            out.push(i)
+            i += query.len()
+        } else { i += 1 }
+    }
+    out
+}
+
+/// Lexes down to `line`, so `spans` can colour it.
+pub fn Buffer.lex_to(mut b: Buffer, line: u64) {
+    let spans: Vec<syntax.Span> = []
+    while b.lexers.len() <= line && b.lexers.len() < b.starts.len() {
+        let l = b.lexers.len() - 1
+        let lx = b.lexers[l]
+        let end = b.line_end(l)
+        if end - b.starts[l] <= MAX_LEXED_LINE { lx.line(b.text[b.starts[l]..end], mut spans) }
+        b.lexers.push(lx)
+    }
+}
+
+/// Coloured spans of `line`, relative to its start.
+pub fn Buffer.spans(b: Buffer, line: u64, mut out: Vec<syntax.Span>) {
+    let start = b.starts[line]
+    let end = b.line_end(line)
+    out.clear()
+    if line >= b.lexers.len() || end - start > MAX_LEXED_LINE {
+        if end > start { out.push(syntax.Span { start: 0, end: end - start, tone: .Plain }) }
+        return
+    }
+    let lx = b.lexers[line]
+    lx.line(b.text[start..end], mut out)
+}
+
+/// Swaps in new file contents, keeping the caret's line and column. Undo starts over.
+pub fn Buffer.reload(mut b: Buffer, move text: str) {
+    if text == b.text { return }
+    let line = b.line_of(b.caret)
+    let col = b.col_of(b.caret)
+    b = Buffer.new(move text, b.language)
+    b.go(b.at_col(line, col), false)
+}
