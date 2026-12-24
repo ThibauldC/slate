@@ -100,8 +100,8 @@ pub enum Msg {
     Quit
 }
 
-pub fn editor_id() -> ui.Id { ui.key("root").child("body").child("main").child("editor") }
-pub fn find_id() -> ui.Id { ui.key("root").child("body").child("main").child("find").child("query") }
+pub fn editor_id() -> ui.Id { ui.key("root").child("frame").child("body").child("main").child("editor") }
+pub fn find_id() -> ui.Id { ui.key("root").child("frame").child("body").child("main").child("find").child("query") }
 
 /// Tab to activate after closing `closed`: the right neighbour, else the new last tab.
 pub fn after_close(active: Option<u64>, closed: u64, remaining: u64) -> Option<u64> {
@@ -237,6 +237,7 @@ pub fn Slate.open_argument(mut s: Slate, path: str, mut cmds: ui.Cmds<Msg>) need
     if !is_file { s.open_root(path); return }
     s.open_root(dir_of(path))
     s.open_file(path, mut cmds)
+    colour(mut s)
 }
 
 priv fn drop_tab(mut s: Slate, path: str, mut cmds: ui.Cmds<Msg>) {
@@ -257,7 +258,7 @@ priv fn run_pending(mut s: Slate, move what: Pending, mut cmds: ui.Cmds<Msg>) ne
 /// Runs `what` now, or once the user agrees to discard edits when it would lose some.
 priv fn guard(mut s: Slate, loses_edits: bool, move what: Pending, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
     if !loses_edits { run_pending(mut s, move what, mut cmds); return }
-    if s.pending is .None { s.pending = .Some(move what) }
+    if s.pending is .None { s.pending = .Some(move what); cmds.focus(cancel_id()) }
 }
 
 priv fn close_tab(mut s: Slate, ix: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
@@ -394,7 +395,19 @@ priv fn follow(mut s: Slate, url: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.F
     if is_markdown(file) { s.open_file(std.path.normalize(std.path.join(dir_of(s.tabs[ix].path), file)), mut cmds) }
 }
 
+/// Lexes the active file down to the last line on screen; `draw` cannot, as it only reads.
+priv fn colour(mut s: Slate) {
+    let .Some(ix) = s.active else { return }
+    let last = ((s.tabs[ix].scroll_y + s.editor_h()) / LINE_H).to_u64() + 2
+    s.tabs[ix].buf.lex_to(last)
+}
+
 pub fn update(mut s: Slate, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    apply(mut s, move msg, mut cmds)
+    colour(mut s)
+}
+
+priv fn apply(mut s: Slate, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
     match move msg {
         .Resized { w, h } => {
             s.win_w = w

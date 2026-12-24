@@ -1,0 +1,98 @@
+/// Slate's two palettes, dried blood on black and fresh blood on bone, and its file icons.
+namespace slate
+
+pub const REGULAR: u8 = 16
+pub const MEDIUM: u8 = 17
+pub const BOLD: u8 = 18
+/// OpenMono's advance width over its size.
+pub const CELL_EM: f32 = 0.6
+
+@derive(Copy)
+pub struct Palette {
+    pub bg: ui.Color
+    pub side: ui.Color
+    pub raised: ui.Color
+    pub border: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    /// Arterial red: the caret, the active tab, the drips.
+    pub blood: ui.Color
+    /// Venous red: the status bar and primary buttons, dark enough for `on_blood` text.
+    pub vein: ui.Color
+    pub on_blood: ui.Color
+    pub select: ui.Color
+    pub found: ui.Color
+    pub line: ui.Color
+    pub hover: ui.Color
+    pub keyword: ui.Color
+    pub string: ui.Color
+    pub number: ui.Color
+    pub kind: ui.Color
+    pub function: ui.Color
+    pub property: ui.Color
+    pub constant: ui.Color
+}
+
+priv fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn palette(light: bool) -> Palette {
+    if light {
+        return Palette {
+            bg: hex(0xfdf6f0), side: hex(0xf5e9e0), raised: hex(0xfffbf7), border: hex(0xe3cbbf)
+            text: hex(0x33161a), muted: hex(0x85595a), faint: hex(0xb8938d)
+            blood: hex(0xc4122a), vein: hex(0x9e0f22), on_blood: hex(0xfff3ec)
+            select: ui.Color.from_rgb(0xc4122a, 0.18), found: ui.Color.from_rgb(0xe08a1e, 0.35)
+            line: ui.Color.from_rgb(0x7d0a18, 0.05), hover: ui.Color.from_rgb(0x7d0a18, 0.08)
+            keyword: hex(0xb00f27), string: hex(0x94540a), number: hex(0xb0431d), kind: hex(0x7a5a18)
+            function: hex(0x9c2459), property: hex(0x8c2f39), constant: hex(0x7a3a8c)
+        }
+    }
+    Palette {
+        bg: hex(0x10080a), side: hex(0x180b0e), raised: hex(0x241015), border: hex(0x3a171d)
+        text: hex(0xeaded6), muted: hex(0xa98482), faint: hex(0x6b474a)
+        blood: hex(0xe5152f), vein: hex(0x7f0b1b), on_blood: hex(0xffeae4)
+        select: ui.Color.from_rgb(0xe5152f, 0.13), found: ui.Color.from_rgb(0xf0a04b, 0.20)
+        line: ui.Color.from_rgb(0xe5152f, 0.025), hover: ui.Color.from_rgb(0xff5566, 0.09)
+        keyword: hex(0xff4d5f), string: hex(0xeab07a), number: hex(0xf58a6c), kind: hex(0xe6cba6)
+        function: hex(0xff9db0), property: hex(0xf0a3a0), constant: hex(0xc998dd)
+    }
+}
+
+pub fn tone_color(p: Palette, tone: syntax.Tone) -> ui.Color {
+    match tone {
+        .Keyword | .Info => p.keyword
+        .StringLit | .Addition => p.string
+        .Comment => p.muted
+        .Number => p.number
+        .Type => p.kind
+        .Function => p.function
+        .Property | .Parameter => p.property
+        .Constant => p.constant
+        .Deletion => p.blood
+        .Operator | .Punctuation => p.muted
+        .Plain | .Space | .Variable => p.text
+    }
+}
+
+/// Nerd Font glyph and colour for a tree entry.
+pub fn glyph(p: Palette, name: str, is_dir: bool, expanded: bool) -> (str, ui.Color) {
+    if is_dir { return (if expanded { "\u{f115}" } else { "\u{f114}" }, p.blood) }
+    if name.starts_with(".git") { return ("\u{e702}", p.keyword) }
+    match ext_of(name) {
+        "sql" => ("\u{f1c0}", p.string)
+        "blood" => ("\u{f043}", p.blood)
+        "rs" => ("\u{e7a8}", p.number)
+        "py" => ("\u{e73c}", p.kind)
+        "md" | "markdown" => ("\u{e73e}", p.function)
+        "yml" | "yaml" => ("\u{e6a8}", p.constant)
+        "json" => ("\u{e60b}", p.string)
+        "toml" => ("\u{e6b2}", p.property)
+        "js" | "mjs" => ("\u{e74e}", p.string)
+        "ts" | "tsx" => ("\u{e628}", p.function)
+        "html" => ("\u{e736}", p.keyword)
+        "css" => ("\u{e749}", p.constant)
+        "lock" => ("\u{f023}", p.muted)
+        _ => ("\u{ea7b}", p.muted)
+    }
+}

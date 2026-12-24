@@ -3,11 +3,15 @@ Package {
     version: "0.1.0"
     src: "src"
     entry: "slate.main"
+    // No C of its own: `std.os.self_path` finds the fonts beside the program.
+    ffi: Ffi {}
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "image", source: .Blood }
         Dep { name: "ui.doc", source: .Blood }
+        Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "syntax", source: .Blood }
         Dep { name: "md", source: .Blood }
         Dep { name: "yaml", source: .Blood }

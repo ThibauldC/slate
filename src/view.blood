@@ -1,0 +1,516 @@
+/// Paints the workspace. Everything is a function of `Slate`; clicks and keys become a `Msg`.
+namespace slate
+
+priv fn ink(mut v: ui.View<Msg>, c: ui.Color, pt: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(c), font: ui.Font.sized(pt, face) })
+}
+
+priv fn fill(mut v: ui.View<Msg>, c: ui.Color) -> ui.StyleId { v.style(ui.Style { bg: .Some(c) }) }
+
+/// Text on the fixed grid: its size is known, so nothing needs measuring.
+priv fn grid_ink(mut v: ui.View<Msg>, c: ui.Color, pt: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(c), font: ui.Font.sized(pt, face), skip_text_measure: true })
+}
+
+/// A drop of blood `size` points tall, its tip at the top.
+priv fn drop(mut v: ui.View<Msg>, key: str, size: f32, c: ui.Color, shine: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size * 0.7, h: size }) { mut g =>
+        let r = size * 0.32
+        let mid = ui.canvas.Pt.new(size * 0.35, size - r - 1.0)
+        let tip = ui.canvas.Pt.new(size * 0.35, 1.0)
+        // The sides meet the round belly at its tangent points.
+        let d = mid.y - tip.y
+        let up = r * r / d
+        let out = r * std.f32.sqrt(1.0 - (r * r) / (d * d))
+        g.tri_solid(tip, ui.canvas.Pt.new(mid.x - out, mid.y - up), ui.canvas.Pt.new(mid.x + out, mid.y - up), c, 0)
+        g.arc(mid, r * 0.5, 0.0, 6.2832, ui.canvas.StrokeStyle { width: r, ink: c })
+        g.line(mid, ui.canvas.Pt.new(mid.x + 0.1, mid.y), ui.canvas.StrokeStyle { width: r, ink: c, caps: ui.CAP_ROUND })
+        g.arc(mid, r * 0.62, 2.4, 3.5, ui.canvas.StrokeStyle { width: r * 0.16, ink: shine, caps: ui.CAP_ROUND })
+    }
+}
+
+/// A scattered but repeatable number in 0..1, so every frame drips the same way.
+priv fn scatter(i: u64, salt: u64) -> f32 { ((i * i * 7919 + i * 104_729 + salt * 611) % 1009).to_f32() / 1009.0 }
+
+/// Blood running down from the top edge of a `w` by `h` box.
+priv fn drips(mut v: ui.View<Msg>, key: str, w: f32, h: f32, c: ui.Color) {
+    let thin = std.num.min(h / 40.0, 1.6)
+    v.canvas_static(key, ui.Size { w, h }) { mut g =>
+        g.line(ui.canvas.Pt.new(0.0, 1.0), ui.canvas.Pt.new(w, 1.0), ui.canvas.StrokeStyle { width: 3.0, ink: c })
+        let x: f32 = 10.0
+        let i: u64 = 1
+        while x < w - 6.0 && i < 100 {
+            // Most drips are short; a few run long and thick.
+            let run = scatter(i, 1)
+            let thick = 2.4 + run * 3.0 * thin + scatter(i, 2) * 2.0
+            let end = ui.canvas.Pt.new(x, 3.0 + run * run * (h - thick - 5.0))
+            // Pooled where it leaves the edge, then narrowing into the bead at its end.
+            let pool = std.num.min(thick * 1.5, 7.0)
+            g.tri_solid(ui.canvas.Pt.new(x - pool, 1.5), ui.canvas.Pt.new(x + pool, 1.5), ui.canvas.Pt.new(x, 1.5 + std.num.min(pool * 2.4, end.y)), c, 0)
+            g.line(ui.canvas.Pt.new(x, 2.0), end, ui.canvas.StrokeStyle { width: thick * 0.55, ink: c })
+            g.line(end, ui.canvas.Pt.new(x, end.y + thick * 0.35), ui.canvas.StrokeStyle { width: thick, ink: c, caps: ui.CAP_ROUND })
+            x += 11.0 + scatter(i, 3) * 34.0
+            i += 1
+        }
+    }
+    v.decorative()
+}
+
+priv fn icon_button(mut v: ui.View<Msg>, key: str, icon: str, p: Palette, on: bool, move msg: Msg) {
+    let style = v.style(ui.Style {
+        color: .Some(if on { p.blood } else { p.muted }), hover_color: .Some(p.text), bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.hover), radius: 5.0, font: ui.Font.aligned(14.0, REGULAR, .Center)
+    })
+    v.button_box(key, icon, .Fixed(24.0), .Fixed(24.0), style, move msg)
+}
+
+pub fn draw(s: Slate, mut v: ui.View<Msg>) {
+    let p = palette(s.light)
+    let page = v.style(ui.Style { bg: .Some(p.bg), color: .Some(p.text) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: page }) { mut v =>
+        shortcuts(mut v)
+        v.col("frame", ui.Box.fill()) { mut v =>
+            v.row("body", ui.Box.fill()) { mut v =>
+                sidebar(s, p, mut v)
+                main_pane(s, p, mut v)
+            }
+            status_bar(s, p, mut v)
+        }
+        if s.pending is .Some(_) { discard_prompt(p, mut v) }
+    }
+}
+
+priv fn shortcuts(mut v: ui.View<Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    let shifted = ui.Mods { cmd: true, shift: true }
+    v.key(.Char { ch: 'o' }, cmd, .OpenFolder)
+    v.key(.Char { ch: 's' }, cmd, .Save)
+    v.key(.Char { ch: 'w' }, cmd, .CloseActive)
+    v.key(.Char { ch: 'f' }, cmd, .FormatOrFind)
+    v.key(.Char { ch: 'g' }, cmd, .FindNext { back: false })
+    v.key(.Char { ch: 'g' }, shifted, .FindNext { back: true })
+    v.key(.Char { ch: 'l' }, shifted, .ToggleTheme)
+    v.key(.Char { ch: 'v' }, shifted, .TogglePreview)
+    v.key(.Char { ch: ']' }, shifted, .Cycle { back: false })
+    v.key(.Char { ch: '[' }, shifted, .Cycle { back: true })
+    v.key(.Tab, ui.Mods { ctrl: true }, .Cycle { back: false })
+    v.key(.Tab, ui.Mods { ctrl: true, shift: true }, .Cycle { back: true })
+}
+
+priv fn sidebar(s: Slate, p: Palette, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { bg: .Some(p.side), clip_children: true })
+    v.col("side", ui.Box { w: .Fixed(s.sidebar_w), h: .Fill, style: side }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(HEAD_H), align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            drop(mut v, "mark", 16.0, p.blood, p.on_blood)
+            let title = if s.root.is_empty() { "NO FOLDER" } else { std.text.upper(name_of(s.root)) }
+            let st = ink(mut v, p.muted, 11.0, BOLD)
+            v.text_box("title", title, .Fill, .Fixed(20.0), st)
+            icon_button(mut v, "theme", if s.light { "\u{f0594}" } else { "\u{f0599}" }, p, false, .ToggleTheme)
+            icon_button(mut v, "open", "\u{f115}", p, false, .OpenFolder)
+        }
+        if s.root.is_empty() {
+            v.col("none", ui.Box { gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                let st = ink(mut v, p.muted, 12.0, REGULAR)
+                v.text("why", "No folder open.", st)
+                let button = v.style(ui.Style {
+                    bg: .Some(p.vein), hover_bg: .Some(p.blood), color: .Some(p.on_blood), radius: 6.0
+                    font: ui.Font.aligned(12.0, MEDIUM, .Center)
+                })
+                v.button_box("open-folder", "Open Folder…", .Fixed(130.0), .Fixed(28.0), button, .OpenFolder)
+            }
+        } else { tree_rows(s, p, mut v) }
+    }
+    let edge = v.style(ui.Style { bg: .Some(p.border), hover_bg: .Some(p.blood) })
+    v.rect("divider", ui.Box { w: .Fixed(4.0), h: .Fill, style: edge })
+    v.on_drag { e => .Some(Msg.Sidebar { w: e.rect.x + e.dx }) }
+}
+
+priv fn tree_rows(s: Slate, p: Palette, mut v: ui.View<Msg>) {
+    let shown = s.tree.visible()
+    let first = (s.tree_y / TREE_ROW_H).to_u64()
+    let end = std.num.min(shown.len(), first + (s.tree_h() / TREE_ROW_H).to_u64() + 2)
+    let open = if s.active is .Some(ix) { s.tabs[ix].path.clone() } else { "" }
+    let label = grid_ink(mut v, p.text, 12.0, REGULAR)
+    let label_on = grid_ink(mut v, p.text, 12.0, BOLD)
+    let chevron = grid_ink(mut v, p.muted, 11.0, REGULAR)
+    let plain = v.style(ui.Style { hover_bg: .Some(p.hover), radius: 5.0, clip_children: true })
+    let chosen = v.style(ui.Style { bg: .Some(p.select), radius: 5.0, clip_children: true })
+    let at = ui.ListAt { first: std.num.min(first, end), end, anchor: std.num.min(first, end), top: first.to_f32() * TREE_ROW_H - s.tree_y, sticky: .None, count: shown.len() }
+    v.col("tree", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.list("rows", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(6.0, 0.0) }, at) { mut v =>
+            for i in std.num.min(first, end)..end {
+                let ix = shown[i]
+                let n = s.tree.nodes[ix].clone()
+                let here = n.path == open
+                let left = 4.0 + 12.0 * n.depth.to_f32()
+                v.row_ix(i, ui.Box { h: .Fixed(TREE_ROW_H), align: .Center, gap: 5.0, style: if here { chosen } else { plain }, pad: ui.Insets { left, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                    v.on_click(.TreeClick { node: ix })
+                    v.text_box("open", if !n.is_dir { " " } else if n.expanded { "\u{eab4}" } else { "\u{eab6}" }, .Fixed(12.0), .Fixed(18.0), chevron)
+                    let (icon, tint) = glyph(p, n.name, n.is_dir, n.expanded)
+                    let icon_st = grid_ink(mut v, tint, 13.0, REGULAR)
+                    v.text_box("icon", icon, .Fixed(16.0), .Fixed(18.0), icon_st)
+                    v.text_box("name", n.name, .Fill, .Fixed(18.0), if here { label_on } else { label })
+                }
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind { .Wheel { dy, .. } => .Send(Msg.TreeWheel { dy }), _ => .Pass }
+    }
+}
+
+priv fn main_pane(s: Slate, p: Palette, mut v: ui.View<Msg>) {
+    v.col("main", ui.Box.fill()) { mut v =>
+        tab_bar(s, p, mut v)
+        if !s.notice.is_empty() {
+            let strip = v.style(ui.Style { bg: .Some(p.vein) })
+            v.row("notice", ui.Box { h: .Fixed(STRIP_H), align: .Center, style: strip, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                let st = ink(mut v, p.on_blood, 12.0, MEDIUM)
+                v.text_box("why", s.notice, .Fill, .Fixed(20.0), st)
+            }
+        }
+        if s.find is .Some(query) { find_bar(s, p, query, mut v) }
+        if s.active is .Some(ix) {
+            if s.tabs[ix].preview { page_view(s, p, s.tabs[ix], mut v) } else { editor(s, p, s.tabs[ix], mut v) }
+        } else { empty_pane(s, p, mut v) }
+    }
+}
+
+priv fn empty_pane(s: Slate, p: Palette, mut v: ui.View<Msg>) {
+    let w = ui.nonneg_f32(s.win_w - s.sidebar_w - 4.0)
+    v.stack("empty", ui.Box.fill()) { mut v =>
+        drips(mut v, "drips", w, 120.0, p.vein)
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
+            drop(mut v, "drop", 88.0, p.blood, p.on_blood)
+            let name = v.style(ui.Style { color: .Some(p.text), font: ui.Font.aligned(22.0, BOLD, .Center) })
+            v.text("name", "S L A T E", name)
+            let hint = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.aligned(12.0, REGULAR, .Center) })
+            v.text("hint", if s.root.is_empty() { "Open a folder to draw first blood" } else { "Select a file to open a vein" }, hint)
+            v.text("keys", "⌘O  Open Folder     ⌘Q  Quit", hint)
+        }
+    }
+}
+
+priv fn tab_bar(s: Slate, p: Palette, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(p.side), clip_children: true })
+    v.row("tabs", ui.Box { h: .Fixed(HEAD_H), style: bar }) { mut v =>
+        let n = s.tabs.len()
+        if n == 0 { return }
+        // Tabs shrink to share the bar, as in a browser.
+        let w = std.num.min(ui.nonneg_f32(s.win_w - s.sidebar_w - 4.0) / n.to_f32(), 210.0)
+        for i in 0..n {
+            let on = s.active == .Some(i)
+            let name = name_of(s.tabs[i].path)
+            let look = v.style(ui.Style { bg: .Some(if on { p.bg } else { p.side }), hover_bg: .Some(if on { p.bg } else { p.raised }), clip_children: true })
+            v.stack_ix(i, ui.Box { w: .Fixed(w), h: .Fill, style: look }) { mut v =>
+                v.on_click(.Tab { ix: i })
+                if on { drips(mut v, "drips", w, 11.0, p.blood) }
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+                    let (icon, tint) = glyph(p, name, false, false)
+                    let icon_st = grid_ink(mut v, tint, 13.0, REGULAR)
+                    v.text_box("icon", icon, .Fixed(16.0), .Fixed(20.0), icon_st)
+                    let st = ink(mut v, if on { p.text } else { p.muted }, 12.0, if on { MEDIUM } else { REGULAR })
+                    v.text_box("name", name, .Fill, .Fixed(20.0), st)
+                    if s.tabs[i].dirty { drop(mut v, "dirty", 11.0, p.blood, p.blood) }
+                    if is_markdown(name) { icon_button(mut v, "eye", "\u{f06e}", p, s.tabs[i].preview, .PreviewTab { ix: i }) }
+                    icon_button(mut v, "close", "\u{ea76}", p, false, .CloseTab { ix: i })
+                }
+            }
+        }
+    }
+}
+
+priv fn find_bar(s: Slate, p: Palette, query: str, mut v: ui.View<Msg>) {
+    let strip = v.style(ui.Style { bg: .Some(p.raised) })
+    v.row("find", ui.Box { h: .Fixed(STRIP_H), align: .Center, gap: 8.0, style: strip, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        let icon = ink(mut v, p.blood, 13.0, REGULAR)
+        v.text_box("icon", "\u{f002}", .Fixed(16.0), .Fixed(20.0), icon)
+        let field = v.style(ui.Style {
+            bg: .Some(p.bg), color: .Some(p.text), caret_ink: .Some(p.blood), border_w: 1.0, border: .Some(p.border)
+            radius: 5.0, font: ui.Font.sized(12.0, REGULAR), pad: ui.Insets.xy(8.0, 0.0)
+        })
+        v.field("query", "Find", query, ui.FieldSpec { w: .Fixed(280.0), h: .Fixed(26.0), style: field }) { move text => Msg.FindSet { text: move text } }
+        v.on_key(.Enter, ui.Mods {}, .FindNext { back: false })
+        v.on_key(.Enter, ui.Mods { shift: true }, .FindNext { back: true })
+        v.on_key(.Escape, ui.Mods {}, .FindClose)
+        let count: u64 = if s.active is .Some(ix) { s.tabs[ix].buf.matches(query, 0, s.tabs[ix].buf.text.len()).len() } else { 0 }
+        let st = ink(mut v, p.muted, 12.0, REGULAR)
+        v.text_box("count", if query.is_empty() { "" } else if count == 0 { "bloodless" } else if count == 1 { "1 match" } else { "$count matches" }, .Fill, .Fixed(20.0), st)
+        icon_button(mut v, "back", "\u{f062}", p, false, .FindNext { back: true })
+        icon_button(mut v, "next", "\u{f063}", p, false, .FindNext { back: false })
+        icon_button(mut v, "close", "\u{ea76}", p, false, .FindClose)
+    }
+}
+
+/// A coloured block `cells` wide starting `from` cells into the text, cut to what is on screen.
+priv fn mark_cells(mut v: ui.View<Msg>, key: str, left: f32, cell: f32, skip: u64, from: u64, to: u64, style: ui.StyleId) {
+    if to <= skip || to <= from { return }
+    let a = std.num.max(from, skip) - skip
+    v.row(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.spacer("to", .Fixed(left + a.to_f32() * cell), .Fill)
+        v.rect("mark", ui.Box { w: .Fixed((to - skip - a).to_f32() * cell), h: .Fill, style })
+    }
+}
+
+priv struct Pen { col: u64 = 0, skip: u64, limit: u64, cell: f32, boxes: u64 = 0 }
+
+/// Paints one run of cells, or leaves room for it when it is blank.
+priv fn put_run(mut v: ui.View<Msg>, mut pen: Pen, text: str, cells: u64, style: ui.StyleId) {
+    let from = pen.col
+    pen.col += cells
+    if cells == 0 || pen.col <= pen.skip || from >= pen.limit { return }
+    pen.boxes += 1
+    // Only plain runs, one byte per cell, can be cut at the left edge.
+    let cut = if from < pen.skip { pen.skip - from } else { 0 }
+    let w = ui.Sizing.Fixed((cells - cut).to_f32() * pen.cell)
+    if text.trim().is_empty() || (cut > 0 && text.len() != cells) { v.spacer("${pen.boxes}", w, .Fill); return }
+    let end = std.num.min(text.len(), std.num.max(pen.limit - from, 1))
+    v.text_box("${pen.boxes}", if text.len() == cells { text[cut..end] } else { text }, w, .Fixed(LINE_H), style)
+}
+
+/// Splits a span into runs of plain ASCII and single wide, accented or tab cells.
+priv fn put_span(mut v: ui.View<Msg>, mut pen: Pen, text: str, lo: u64, hi: u64, style: ui.StyleId) {
+    let run = lo
+    let i = lo
+    while i < hi && pen.col + (i - run) < pen.limit {
+        let c = text.byte(i)
+        if c >= ' ' && c < 127 && (i + 1 >= hi || text.byte(i + 1) < 128) { i += 1; continue }
+        put_run(mut v, mut pen, text[run..i], i - run, style)
+        let (end, w) = cell_at(text, i, hi, pen.col)
+        put_run(mut v, mut pen, if c == '\t' { "" } else { text[i..end] }, w, style)
+        i = end
+        run = end
+    }
+    put_run(mut v, mut pen, text[run..i], i - run, style)
+}
+
+priv fn grid_at(s: Slate, t: Tab, left: f32, x: f32, y: f32) -> (u64, u64) {
+    let line = ui.nonneg_f32((y + t.scroll_y) / LINE_H).to_u64()
+    let skip = (t.scroll_x / s.cell_w).to_u64()
+    (line, skip + ui.nonneg_f32((x - left) / s.cell_w + 0.5).to_u64())
+}
+
+priv fn editor(s: Slate, p: Palette, t: Tab, mut v: ui.View<Msg>) {
+    let cell = s.cell_w
+    let lines = t.buf.line_count()
+    let left = gutter_cells(lines).to_f32() * cell
+    let first = std.num.min((t.scroll_y / LINE_H).to_u64(), lines - 1)
+    let end = std.num.min(lines, first + (s.editor_h() / LINE_H).to_u64() + 2)
+    let skip = (t.scroll_x / cell).to_u64()
+    let limit = skip + s.text_cols(t) + 4
+    let (lo, hi) = t.buf.selection()
+    let caret_line = t.buf.line_of(t.buf.caret)
+    let number = v.style(ui.Style { color: .Some(p.faint), font: ui.Font.aligned(11.0, REGULAR, .Right), skip_text_measure: true })
+    let number_on = v.style(ui.Style { color: .Some(p.blood), font: ui.Font.aligned(11.0, MEDIUM, .Right), skip_text_measure: true })
+    let here = fill(mut v, p.line)
+    let selected = fill(mut v, p.select)
+    let found = v.style(ui.Style { bg: .Some(p.found), radius: 2.0 })
+    let caret = v.style(ui.Style { bg: .Some(p.blood), radius: 1.0 })
+    let query = s.find ?? ""
+    let spans: Vec<syntax.Span> = []
+    let clip = v.style(ui.Style { clip_children: true })
+    let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * LINE_H - t.scroll_y, sticky: .None, count: lines }
+    v.stack("editor", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+        v.list("lines", ui.Box.fill(), at) { mut v =>
+            for l in first..end {
+                let start = t.buf.starts[l]
+                let stop = t.buf.line_end(l)
+                v.stack_ix(l, ui.Box { w: .Fill, h: .Fixed(LINE_H) }) { mut v =>
+                    if l == caret_line && lo == hi { v.rect("here", ui.Box { w: .Fill, h: .Fill, style: here }) }
+                    for m in t.buf.matches(query, start, stop) {
+                        mark_cells(mut v, "f$m", left, cell, skip, t.buf.col_of(m), t.buf.col_of(m + query.len()), found)
+                    }
+                    if lo < hi && lo <= stop && hi > start {
+                        let a = t.buf.col_of(std.num.max(lo, start))
+                        // A selected line break shows as one more cell.
+                        let b = if hi > stop { t.buf.col_of(stop) + 1 } else { t.buf.col_of(hi) }
+                        mark_cells(mut v, "sel", left, cell, skip, a, b, selected)
+                    }
+                    v.row("text", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        v.text_box("n", "${l + 1}", .Fixed(left - cell * 2.0), .Fixed(LINE_H), if l == caret_line { number_on } else { number })
+                        v.spacer("gap", .Fixed(cell * 2.0), .Fill)
+                        let pen = Pen { skip, limit, cell }
+                        t.buf.spans(l, mut spans)
+                        for x in spans {
+                            if pen.col >= limit { break }
+                            let st = grid_ink(mut v, tone_color(p, x.tone), FONT_PT, REGULAR)
+                            put_span(mut v, mut pen, t.buf.text, start + x.start, start + x.end, st)
+                        }
+                    }
+                    if l == caret_line { caret_row(s, p, t, left, skip, caret, mut v) }
+                }
+            }
+        }
+        scrollbar(p, t.scroll_y, s.max_scroll(t), s.editor_h(), mut v)
+    }
+    let dragging = s.selecting
+    v.on_input { move e =>
+        let (line, col) = grid_at(s, t, left, e.x, e.y)
+        match e.kind {
+            .Down { button: .Left, clicks } => .Send(Msg.Press { line, col, clicks, extend: e.mods.shift })
+            .Move => if dragging { .Send(Msg.DragTo { line, col }) } else { .Pass }
+            .Up { .. } | .Cancel => .Send(Msg.Release)
+            .Wheel { dx, dy, .. } => .Send(Msg.Wheel { dx, dy })
+            .Key { key, .. } => if takes_key(key, e.mods) { .Send(Msg.Key { key, mods: e.mods }) } else { .Pass }
+            .Text { text } => .Send(Msg.Text { text: text.clone() })
+            .Composing { text, .. } => .Send(Msg.Compose { text: text.clone() })
+            _ => .Pass
+        }
+    }
+}
+
+priv fn caret_row(s: Slate, p: Palette, t: Tab, left: f32, skip: u64, caret: ui.StyleId, mut v: ui.View<Msg>) {
+    let col = t.buf.col_of(t.buf.caret)
+    if col < skip { return }
+    v.row("caret", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        v.spacer("to", .Fixed(left + (col - skip).to_f32() * s.cell_w - 1.0), .Fill)
+        if !s.composing.is_empty() {
+            let st = v.style(ui.Style { color: .Some(p.blood), bg: .Some(p.raised), font: ui.Font.sized(FONT_PT, REGULAR) })
+            v.text("composing", s.composing, st)
+        }
+        v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fixed(LINE_H - 3.0), style: caret })
+    }
+}
+
+priv fn scrollbar(p: Palette, y: f32, max: f32, view_h: f32, mut v: ui.View<Msg>) {
+    if !(max > 0.0) || !(view_h > 40.0) { return }
+    let size = std.num.max(view_h * view_h / (view_h + max), 28.0)
+    let thumb = v.style(ui.Style { bg: .Some(p.blood.with_alpha(0.45)), radius: 3.0 })
+    v.row("scrollbar", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.space()
+        v.col("track", ui.Box { w: .Fixed(9.0), h: .Fill }) { mut v =>
+            v.spacer("above", .Fill, .Fixed((view_h - size) * y / max))
+            v.rect("thumb", ui.Box { w: .Fixed(6.0), h: .Fixed(size), style: thumb })
+        }
+    }
+    v.decorative()
+}
+
+priv fn look_ink(mut v: ui.View<Msg>, p: Palette, look: Look, level: u64) -> ui.StyleId {
+    let color = match look {
+        .Strong | .Plain => if level > 0 && level < 3 { p.keyword } else { p.text }
+        .Em => p.kind
+        .Code => p.string
+        .Link => p.function
+        .Muted => p.muted
+        .Marker => p.blood
+    }
+    let face = if level > 0 || look is .Strong { BOLD } else { REGULAR }
+    v.style(ui.Style {
+        color: .Some(color), hover_color: if look is .Link { .Some(p.blood) } else { .None }
+        // A link is a button; these undo a button's own fill and padding.
+        bg: if look is .Link { .Some(ui.Color.clear()) } else { .None }, pad: ui.Insets.zero()
+        font: ui.Font.sized(FONT_PT * heading_scale(level), face), skip_text_measure: true
+    })
+}
+
+priv fn page_view(s: Slate, p: Palette, t: Tab, mut v: ui.View<Msg>) {
+    let clip = v.style(ui.Style { clip_children: true })
+    let h = s.editor_h()
+    // Find the first row on screen; row heights vary with headings and pictures.
+    let top = PAGE_PAD
+    let first: u64 = 0
+    while first < t.page.len() && top + s.row_h(t.page[first]) < t.page_y { top += s.row_h(t.page[first]); first += 1 }
+    let end = first
+    let y = top
+    while end < t.page.len() && y < t.page_y + h { y += s.row_h(t.page[end]); end += 1 }
+    let at = ui.ListAt { first, end, anchor: first, top: top - t.page_y, sticky: .None, count: t.page.len() }
+    v.stack("editor", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+        v.list("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(PAGE_PAD, 0.0) }, at) { mut v =>
+            for i in first..end { page_row(s, p, t.page[i], i, mut v) }
+        }
+        scrollbar(p, t.page_y, s.max_scroll(t), h, mut v)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dx, dy, .. } => .Send(Msg.Wheel { dx, dy })
+            .Key { key, .. } => if !e.mods.cmd && key is .Up | .Down | .PageUp | .PageDown | .Space { .Send(Msg.Key { key, mods: e.mods }) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn page_row(s: Slate, p: Palette, r: Row, i: u64, mut v: ui.View<Msg>) {
+    let h = s.row_h(r)
+    let cell = s.cell_w * heading_scale(r.level)
+    let code = v.style(ui.Style { bg: .Some(p.raised) })
+    let boxed = ui.Box { w: .Fixed(s.page_w()), h: .Fixed(h), align: .Center, style: if r.kind == RowKind.Code { code } else { ui.StyleId.none() } }
+    v.row_ix(i, boxed) { mut v =>
+        let bar = fill(mut v, p.vein)
+        for q in 0..r.quote {
+            v.rect("q$q", ui.Box { w: .Fixed(3.0), h: .Fill, style: bar })
+            v.spacer("qs$q", .Fixed(s.cell_w * 2.0 - 3.0), .Fill)
+        }
+        match r.kind {
+            .Rule => { v.rect("rule", ui.Box { w: .Fill, h: .Fixed(2.0), style: bar }); return }
+            .Image { path } => {
+                for pic in s.pictures {
+                    if pic.path == path && !pic.id.is_none() { v.image("picture", s.picture_size(pic), pic.id); return }
+                }
+                let st = ink(mut v, p.muted, 12.0, REGULAR)
+                v.text("missing", "\u{f03e} ${if r.pieces[0].text.is_empty() { path.clone() } else { r.pieces[0].text.clone() }}", st)
+                return
+            }
+            _ => {}
+        }
+        v.spacer("in", .Fixed(s.cell_w * (r.indent + (if r.kind == RowKind.Code { 1 } else { 0 })).to_f32()), .Fill)
+        for k in 0..r.pieces.len() {
+            let x = r.pieces[k].clone()
+            let st = look_ink(mut v, p, x.look, r.level)
+            let w = ui.Sizing.Fixed(std.text.str_width(x.text).to_f32() * cell)
+            if x.link.is_empty() { v.text_box("p$k", x.text, w, .Fixed(h - 2.0), st) }
+            else { v.button_box("p$k", x.text, w, .Fixed(h - 2.0), st, .Link { url: x.link.clone() }) }
+        }
+    }
+}
+
+priv fn status_bar(s: Slate, p: Palette, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(p.vein) })
+    v.row("status", ui.Box { h: .Fixed(STATUS_H), align: .Center, gap: 16.0, style: bar, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        let strong = ink(mut v, p.on_blood, 11.0, MEDIUM)
+        let soft = ink(mut v, p.on_blood.with_alpha(0.8), 11.0, REGULAR)
+        let .Some(ix) = s.active else { v.text("idle", "no file", soft); return }
+        let b = s.tabs[ix].buf.caret
+        let line = s.tabs[ix].buf.line_of(b)
+        v.text("state", if s.tabs[ix].dirty { "● modified — ⌘S to save" } else { "saved" }, strong)
+        v.text_box("path", s.shown(s.tabs[ix].path), .Fill, .Fixed(18.0), soft)
+        if s.tabs[ix].preview { v.text("mode", "PREVIEW", strong) }
+        else { v.text("at", "Ln ${line + 1}, Col ${s.tabs[ix].buf.col_of(b) + 1}", soft) }
+        let ext = std.text.upper(ext_of(s.tabs[ix].path))
+        v.text("kind", if ext.is_empty() { "TEXT" } else { ext }, strong)
+    }
+}
+
+pub fn cancel_id() -> ui.Id {
+    ui.key("root").child("prompt").child("center").child("panel").child("buttons").child("cancel")
+}
+
+priv fn discard_prompt(p: Palette, mut v: ui.View<Msg>) {
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x080203, 0.66)) })
+    v.stack("prompt", ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let panel = v.style(ui.Style {
+                overlay: true, bg: .Some(p.raised), border_w: 1.0, border: .Some(p.border), radius: 10.0
+                clip_children: true, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.5
+            })
+            v.col("panel", ui.Box { w: .Fixed(380.0), style: panel }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .Cancel)
+                drips(mut v, "drips", 380.0, 30.0, p.blood)
+                v.col("words", ui.Box { gap: 8.0, pad: ui.Insets { left: 22.0, top: 4.0, right: 22.0, bottom: 18.0 } }) { mut v =>
+                    let title = ink(mut v, p.text, 15.0, BOLD)
+                    v.text("title", "Discard unsaved edits?", title)
+                    let why = ink(mut v, p.muted, 12.0, REGULAR)
+                    v.text("why", "Save with ⌘S first to keep them.", why)
+                }
+                v.row("buttons", ui.Box { gap: 10.0, justify: .End, pad: ui.Insets { left: 22.0, top: 0.0, right: 22.0, bottom: 20.0 } }) { mut v =>
+                    let font = ui.Font.aligned(12.0, MEDIUM, .Center)
+                    let quiet = v.style(ui.Style { bg: .Some(p.side), hover_bg: .Some(p.border), color: .Some(p.text), border_w: 1.0, border: .Some(p.border), radius: 6.0, font })
+                    let loud = v.style(ui.Style { bg: .Some(p.vein), hover_bg: .Some(p.blood), color: .Some(p.on_blood), radius: 6.0, font })
+                    v.button_box("discard", "Discard", .Fixed(100.0), .Fixed(30.0), loud, .Confirm)
+                    v.button_box("cancel", "Cancel", .Fixed(100.0), .Fixed(30.0), quiet, .Cancel)
+                }
+            }
+        }
+    }
+}

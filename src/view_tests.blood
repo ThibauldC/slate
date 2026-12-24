@@ -1,0 +1,96 @@
+/// Draws every screen through the real renderer, off screen. Set SLATE_SHOTS=folder to keep PNGs.
+namespace slate
+
+const SAMPLE: str = r#"-- revenue per customer, é漢 included
+with orders as (
+	select id, customer_id, amount * 1.21 as total
+	from {{ ref('stg_orders') }}
+	where status != 'returned' and amount > 100
+)
+select customer_id, sum(total) as revenue
+from orders
+group by 1
+"#
+
+const NOTES: str = r#"# Slate
+A **small** editor with *teeth*, see [the site](https://example.com) and `main.blood`.
+
+## Features
+- tabs and undo
+- a preview
+  1. nested
+- [x] done
+
+> Quoted text, dripping.
+
+| key | does |
+|-----|------|
+| ⌘S  | save |
+
+```
+let x = 1
+```
+![no such picture](nope.png)
+"#
+
+priv fn frame(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Slate, name: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    let _ = send(mut s, .Tick)
+    r.invalidate_all()
+    for _ in 0..3u64 {
+        r.wake_now()
+        assert r.next(mut s, { s, mut sh => shell(s, mut sh) }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update(mut s, move m, mut c) })
+    }
+    let dir = std.sys.Env.var("SLATE_SHOTS") ?? ""
+    if !dir.is_empty() {
+        let _ = r.with_window(ui.app.MAIN) { mut w => { let _ = w.screenshot("$dir/$name.png") } }
+    }
+}
+
+test "every screen draws" {
+    provide { ui.WindowHost, std.sys.Host } {
+        if ui.host_capabilities().is_empty() { return }
+        let t = std.r#test.TempDir.with_prefix("slate-view")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = std.r#test.TempDir.path(t)
+        std.sys.Fs.make_dir_all("$d/models/staging")?
+        put("$d/models/orders.sql", SAMPLE)?
+        put("$d/models/schema.yml", "version: 2\nmodels:\n  # revenue\n  - name: orders\n    description: |\n      One row per customer.\n    tests: [unique, not_null]\n")?
+        put("$d/README.md", NOTES)?
+        put("$d/Cargo.toml", "[package]\nname = \"x\" # hi\n")?
+        put("$d/main.blood", "pub fn main() -> u8 { 0 }\n")?
+        put("$d/data.json", "{\"a\": [1, true, null]}")?
+
+        let r = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+        defer r.close()
+        r.set_fonts(fonts("assets/fonts"))
+        let s = Slate { cell_w: FONT_PT * CELL_EM }
+        frame(mut r, mut s, "1-empty")
+        s.open_root(d)
+        let _ = send(mut s, .TreeClick { node: 0 })
+        open(mut s, "$d/README.md")
+        open(mut s, "$d/models/schema.yml")
+        open(mut s, "$d/models/orders.sql")
+        s.tabs[2].buf.go(62, false)
+        s.tabs[2].buf.go(130, true)
+        s.tabs[2].dirty = true
+        frame(mut r, mut s, "2-editor")
+        s.find = .Some("orders")
+        s.notice = "Cannot open logo.png: binary file (contains NUL bytes)"
+        s.tabs[2].buf.go(70, false)
+        frame(mut r, mut s, "3-find")
+        s.find = .None
+        let _ = send(mut s, .Quit)
+        frame(mut r, mut s, "4-prompt")
+        let _ = send(mut s, .Cancel)
+        let _ = send(mut s, .Tab { ix: 0 })
+        let _ = send(mut s, .TogglePreview)
+        frame(mut r, mut s, "5-preview")
+        let _ = send(mut s, .ToggleTheme)
+        let _ = send(mut s, .Tab { ix: 1 })
+        frame(mut r, mut s, "6-light")
+        // Scrolled sideways past tabs and wide characters, where runs are cut.
+        let _ = send(mut s, .Tab { ix: 2 })
+        s.tabs[2].scroll_x = 7.0 * s.cell_w
+        frame(mut r, mut s, "7-sideways")
+    }
+}

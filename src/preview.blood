@@ -47,7 +47,11 @@ priv fn put_row(mut p: Layout, kind: RowKind, move pieces: Vec<Piece>, level: u6
     p.rows.push(Row { kind: kind.clone(), pieces: move pieces, level, indent, quote: p.quote })
 }
 
-priv fn gap(mut p: Layout) { if p.rows.len() > 0 { put_row(mut p, .Text, [], 0, 0) } }
+/// One blank row between blocks, never two.
+priv fn gap(mut p: Layout) {
+    let n = p.rows.len()
+    if n > 0 && !(p.rows[n - 1].kind is .Text && p.rows[n - 1].pieces.len() == 0) { put_row(mut p, .Text, [], 0, 0) }
+}
 
 /// Breaks `pieces` at spaces so each row fits the page.
 priv fn flow(mut p: Layout, pieces: Vec<Piece>, level: u64) {
@@ -179,7 +183,7 @@ pub fn preview_rows(src: str, cols: u64, dir: str) -> Vec<Row> {
 priv fn lay_batch(mut p: Layout, batch: md.Batch, mut sc: md.Inlines, dir: str) {
     for i in 0..batch.events.len() {
         match batch.events[i] {
-            .Quote { count } => { p.quote += count }
+            .Quote { count } => { gap(mut p); p.quote += count }
             .EndQuote { count } => { p.quote -= count }
             .EndList { count, .. } => { p.lists -= count }
             .EndItem => {}
