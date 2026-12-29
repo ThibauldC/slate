@@ -34,3 +34,22 @@ test "closing an outer folder hides nested open folders; same names keep their o
     let _ = t.toggle(0)
     assert t.visible().len() == 3
 }
+
+test "entries git ignores are marked, in subfolders too" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("slate-ignore")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = std.r#test.TempDir.path(t)
+        let _ = std.sys.Process.run(std.sys.argv_command(["/usr/bin/git", "init", "-q", d.clone()]))?
+        std.sys.Fs.write("$d/.gitignore", std.bytes.of_str("out/\n*.log\n"))?
+        std.sys.Fs.make_dir_all("$d/out")?
+        for f in ["a.log", "b.sql", "out/c"] { std.sys.Fs.write("$d/$f", std.bytes.of_str("x"))? }
+        let tree = Tree.new([entry("$d/out", true), entry("$d/a.log", false), entry("$d/b.sql", false)])
+        tree.mark_ignored()
+        assert tree.nodes[0].ignored && tree.nodes[1].ignored && !tree.nodes[2].ignored
+        assert tree.toggle(0)
+        tree.set_children(0, [entry("$d/out/c", false)])
+        tree.mark_ignored()
+        assert tree.nodes[1].ignored
+    }
+}

@@ -134,6 +134,7 @@ priv fn tree_rows(s: Slate, p: Palette, mut v: ui.View<Msg>) {
     let label = grid_ink(mut v, p.text, 12.0, REGULAR)
     let label_on = grid_ink(mut v, p.text, 12.0, BOLD)
     let chevron = grid_ink(mut v, p.muted, 11.0, REGULAR)
+    let label_off = grid_ink(mut v, p.muted, 12.0, REGULAR)
     let plain = v.style(ui.Style { hover_bg: .Some(p.hover), radius: 5.0, clip_children: true })
     let chosen = v.style(ui.Style { bg: .Some(p.select), radius: 5.0, clip_children: true })
     let at = ui.ListAt { first: std.num.min(first, end), end, anchor: std.num.min(first, end), top: first.to_f32() * TREE_ROW_H - s.tree_y, sticky: .None, count: shown.len() }
@@ -148,9 +149,9 @@ priv fn tree_rows(s: Slate, p: Palette, mut v: ui.View<Msg>) {
                     v.on_click(.TreeClick { node: ix })
                     v.text_box("open", if !n.is_dir { " " } else if n.expanded { "\u{eab4}" } else { "\u{eab6}" }, .Fixed(12.0), .Fixed(18.0), chevron)
                     let (icon, tint) = glyph(p, n.name, n.is_dir, n.expanded)
-                    let icon_st = grid_ink(mut v, tint, 13.0, REGULAR)
+                    let icon_st = grid_ink(mut v, if n.ignored { p.faint } else { tint }, 13.0, REGULAR)
                     v.text_box("icon", icon, .Fixed(16.0), .Fixed(18.0), icon_st)
-                    v.text_box("name", n.name, .Fill, .Fixed(18.0), if here { label_on } else { label })
+                    v.text_box("name", n.name, .Fill, .Fixed(18.0), if n.ignored { label_off } else if here { label_on } else { label })
                 }
             }
         }

@@ -103,6 +103,12 @@ priv fn pick_folder(from: str) -> Option<str> needs { ui.desktop.Host } {
     } catch { _ => .None }
 }
 
+/// `update`, then greys the tree entries it added.
+priv fn update_and_mark(mut s: Slate, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+    update(mut s, move msg, mut cmds)
+    s.tree.mark_ignored()
+}
+
 priv fn run(args: Vec<str>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, std.os.Libc } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
@@ -111,21 +117,22 @@ priv fn run(args: Vec<str>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sy
     if args.len() > 0 {
         let unsent = ui.Cmds.new<Msg>()
         s.open_argument(std.path.resolve(args[0]) ?? args[0].clone(), mut unsent)
+        s.tree.mark_ignored()
     }
     // Files are checked here, not by a timer in `shell`: every message redraws the window.
     r.set_idle_wait_ms(1000)
     let checked: u64 = 0
     let focused = false
-    while r.next(mut s, { s, mut sh => shell(s, mut sh) }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update(mut s, move m, mut c) }) {
+    while r.next(mut s, { s, mut sh => shell(s, mut sh) }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => update_and_mark(mut s, move m, mut c) }) {
         if !focused {
             if !r.is_open(ui.app.MAIN) { return 2 }
             focused = true
-            if s.active is .Some(ix) { let _ = r.send(mut s, ui.app.MAIN, .Tab { ix }) { mut s, move m, mut c => update(mut s, move m, mut c) } }
+            if s.active is .Some(ix) { let _ = r.send(mut s, ui.app.MAIN, .Tab { ix }) { mut s, move m, mut c => update_and_mark(mut s, move m, mut c) } }
         }
         // Under a second, so a wait that ends slightly early still checks.
         if r.now_ns() >= checked + 900_000_000 {
             checked = r.now_ns()
-            if stale(s) { let _ = r.send(mut s, ui.app.MAIN, .Tick) { mut s, move m, mut c => update(mut s, move m, mut c) } }
+            if stale(s) { let _ = r.send(mut s, ui.app.MAIN, .Tick) { mut s, move m, mut c => update_and_mark(mut s, move m, mut c) } }
         }
         let host = r.window_handle(ui.app.MAIN)
         for ask in move std.mem.replace(mut s.asks, []) {
@@ -138,7 +145,7 @@ priv fn run(args: Vec<str>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sy
                     .None
                 }
             }
-            if move reply is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, move m) { mut s, move m, mut c => update(mut s, move m, mut c) } }
+            if move reply is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, move m) { mut s, move m, mut c => update_and_mark(mut s, move m, mut c) } }
         }
         let cursor = ime_cursor(s)
         let _ = r.with_window(ui.app.MAIN) { mut win =>

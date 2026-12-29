@@ -9,6 +9,9 @@ pub struct Node {
     pub depth: u64
     pub expanded: bool = false
     pub loaded: bool = false
+    /// Git has been asked whether it ignores this entry.
+    pub checked: bool = false
+    pub ignored: bool = false
 }
 
 pub struct Tree { pub nodes: Vec<Node> = [] }
@@ -62,3 +65,34 @@ pub fn Tree.set_children(mut t: Tree, i: u64, entries: Vec<Entry>) {
 
 /// A failed read leaves the folder closed, so the next click tries again.
 pub fn Tree.fail_open(mut t: Tree, i: u64) { t.nodes[i].expanded = false }
+
+/// Asks git about entries not asked about yet. Outside a repository, or without git, none are ignored.
+pub fn Tree.mark_ignored(mut t: Tree) needs { std.sys.Process } {
+    while t.nodes.find_index({ n => !n.checked }) is .Some(first) {
+        let dir = dir_of(t.nodes[first].path)
+        // `fsmonitor` is a command in the repository's own config; opening a folder must not run it.
+        let cmd = std.sys.command("/usr/bin/git")
+        for a in ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "check-ignore", "--"] { std.sys.arg(mut cmd, a.clone()) }
+        cmd.cwd = dir.clone()
+        cmd.timeout_ns = 2_000_000_000
+        // Batched to stay under the system's limit on argument length.
+        let batch: Vec<u64> = []
+        for i in first..t.nodes.len() {
+            if batch.len() < 500 && !t.nodes[i].checked && dir_of(t.nodes[i].path) == dir {
+                t.nodes[i].checked = true
+                batch.push(i)
+                std.sys.arg(mut cmd, t.nodes[i].name.clone())
+            }
+        }
+        // git exits 1 when nothing is ignored and 128 outside a repository.
+        try {
+            let out = std.sys.Process.run(cmd)?
+            for line in out.stdout.lines() {
+                for i in batch { if t.nodes[i].name == line { t.nodes[i].ignored = true } }
+            }
+        } catch {
+            std.sys.IoError { .. } => {}
+            std.sys.Nonzero { .. } => {}
+        }
+    }
+}
